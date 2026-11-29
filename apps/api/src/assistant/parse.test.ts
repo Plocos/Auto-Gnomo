@@ -83,6 +83,29 @@ describe('normalizeModelOutput', () => {
     expect(proposal?.partyNif).toBeUndefined();
   });
 
+  it('en ticket descarta NIF y fuerza uso/deducible al 100%', () => {
+    const { proposals } = normalizeModelOutput({
+      proposals: [
+        {
+          type: 'expense',
+          documentKind: 'ticket',
+          concept: 'Parking',
+          invoiceDate: '2026-03-01',
+          partyNif: 'B12345678',
+          taxBaseEuros: 10,
+          vatRatePercent: 21,
+          professionalUsePercent: 50,
+          taxDeductiblePercent: 40,
+        },
+      ],
+    });
+    const proposal = proposals[0];
+    expect(proposal?.documentKind).toBe('ticket');
+    expect(proposal?.partyNif).toBeUndefined();
+    expect(proposal?.professionalUseBps).toBe(10_000);
+    expect(proposal?.taxDeductibleBps).toBe(10_000);
+  });
+
   it('ajusta un 21,1% al 21 y exige coeficiente en inmovilizado', () => {
     const { proposals } = normalizeModelOutput({
       proposals: [
@@ -149,6 +172,8 @@ describe('histórico del tercero', () => {
     proposals: [
       {
         type: 'expense',
+        documentKind: 'invoice',
+        invoiceNumber: 'A-1',
         concept: 'Licencia',
         partyName: 'Adobe',
         invoiceDate: '2026-04-01',
@@ -183,6 +208,29 @@ describe('histórico del tercero', () => {
     ];
     const next = applyPartyHistory(base, mixed);
     expect(next.deductionOrigin).toBe('model');
+    expect(next.taxDeductibleBps).toBe(10_000);
+  });
+
+  it('en ticket copia categoría pero no uso ni deducible', () => {
+    const ticket = normalizeModelOutput({
+      proposals: [
+        {
+          type: 'expense',
+          documentKind: 'ticket',
+          concept: 'Café',
+          partyName: 'Adobe',
+          invoiceDate: '2026-04-01',
+          taxBaseEuros: 5,
+          vatRatePercent: 10,
+          categoryKey: 'services',
+        },
+      ],
+    }).proposals[0];
+    if (!ticket) throw new Error('sin propuesta');
+    const next = applyPartyHistory(ticket, history);
+    expect(next.deductionOrigin).toBe('history');
+    expect(next.categoryKey).toBe('software');
+    expect(next.professionalUseBps).toBe(10_000);
     expect(next.taxDeductibleBps).toBe(10_000);
   });
 });

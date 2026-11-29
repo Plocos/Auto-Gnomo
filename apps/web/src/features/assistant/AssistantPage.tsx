@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatEuros, type AssistantImport, type AssistantMessage, type AssistantStatus } from '@autonomous/shared';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { Button, PageHeader } from '../../components/ui/primitives';
 import { api, getApiBaseUrl } from '../../lib/api';
@@ -47,6 +47,7 @@ export function AssistantPage() {
   const [outgoing, setOutgoing] = useState<{ text: string; files: string[] } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const dragDepth = useRef(0);
 
   useEffect(() => {
     void getApiBaseUrl().then(setBase);
@@ -188,9 +189,52 @@ export function AssistantPage() {
     }).finally(() => setOutgoing(null));
   };
 
+  const onDragEnter = (event: DragEvent) => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    dragDepth.current += 1;
+    setDrag(true);
+  };
+
+  const onDragOver = (event: DragEvent) => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  };
+
+  const onDragLeave = (event: DragEvent) => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDrag(false);
+  };
+
+  const onDrop = (event: DragEvent) => {
+    event.preventDefault();
+    dragDepth.current = 0;
+    setDrag(false);
+    if (send.isPending) return;
+    if (event.dataTransfer.files?.length) addFiles(event.dataTransfer.files);
+  };
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      {installed && <AssistantModelBanner warm />}
+    <div
+      className="relative flex h-full min-h-0 flex-col"
+      onDragEnter={onDragEnter}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
+      {drag && (
+        <div
+          className="pointer-events-none absolute inset-0 z-20 grid place-items-center border-2 border-dashed border-surface-accent bg-surface-accent-soft/80"
+          aria-hidden
+        >
+          <p className="rounded-lg bg-surface-panel px-4 py-2 text-[14px] font-medium text-surface-ink">
+            Suelta aquí fotos, PDFs o tablas
+          </p>
+        </div>
+      )}
       <PageHeader
         title="IA"
         subtitle="Pregunta, pide un movimiento o suelta una factura. No se guarda nada hasta que lo confirmas."
@@ -332,16 +376,6 @@ export function AssistantPage() {
           event.preventDefault();
           submit();
         }}
-        onDragOver={(event) => {
-          event.preventDefault();
-          setDrag(true);
-        }}
-        onDragLeave={() => setDrag(false)}
-        onDrop={(event) => {
-          event.preventDefault();
-          setDrag(false);
-          addFiles(event.dataTransfer.files);
-        }}
       >
         {files.length > 0 && (
           <ul className="mb-2 flex flex-wrap gap-1">
@@ -374,10 +408,10 @@ export function AssistantPage() {
           }}
           placeholder="Pregunta, pide un movimiento o suelta aquí una factura, un PDF o una tabla"
         />
-        <div className="mt-1 flex items-center justify-between">
+        <div className="mt-1 flex items-center justify-between gap-2">
           <button
             type="button"
-            className="grid h-8 w-8 place-items-center rounded-full border border-surface-border text-lg leading-none text-surface-ink hover:bg-surface-hover disabled:opacity-40"
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-surface-border text-lg leading-none text-surface-ink hover:bg-surface-hover disabled:opacity-40"
             aria-label="Adjuntar archivo"
             disabled={send.isPending}
             onClick={() => fileRef.current?.click()}
@@ -395,11 +429,16 @@ export function AssistantPage() {
               event.target.value = '';
             }}
           />
+          {installed && (
+            <div className="min-w-0 flex-1 truncate px-1">
+              <AssistantModelBanner warm />
+            </div>
+          )}
           <button
             type="submit"
             disabled={!canSend}
             aria-label="Enviar"
-            className="grid h-8 w-8 place-items-center rounded-full bg-surface-accent text-surface-on disabled:opacity-40"
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-surface-accent text-surface-on disabled:opacity-40"
           >
             ↑
           </button>

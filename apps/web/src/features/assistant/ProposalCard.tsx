@@ -3,7 +3,6 @@ import {
   computeIrpfWithholding,
   computeTotal,
   computeVat,
-  formatEuros,
   parseEurosToCents,
   percentToBps,
   VatTreatments,
@@ -11,7 +10,7 @@ import {
   type AssistantProposalType,
   type ExpenseNature,
 } from '@autonomous/shared';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '../../components/ui/primitives';
 
 const TYPES: { value: AssistantProposalType; label: string }[] = [
@@ -29,6 +28,10 @@ const VAT_REASONS: { value: string; label: string }[] = [
   { value: 'zero_rate', label: 'Tipo cero' },
   { value: 'other', label: 'Otro' },
 ];
+
+const ZOOM_MIN = 1;
+const ZOOM_MAX = 5;
+const ZOOM_STEP = 0.15;
 
 type Category = { key: string; name: string; type: string };
 
@@ -100,6 +103,7 @@ function readPercent(raw: string): number {
 }
 
 const fieldClass = 'mt-0.5 w-full border border-surface-border bg-surface-field px-2 py-1 text-ui';
+const readonlyFieldClass = `${fieldClass} text-surface-muted`;
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -133,23 +137,52 @@ export function ProposalCard({
   const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [zoomScale, setZoomScale] = useState(1);
+  const [zoomOrigin, setZoomOrigin] = useState('50% 50%');
+  const imageRef = useRef<HTMLImageElement>(null);
   const pdfPreview = Boolean(previewUrl && previewMime === 'application/pdf');
   const imagePreview = Boolean(previewUrl && previewMime?.startsWith('image/'));
+  const isTicket = form.documentKind === 'ticket';
+
+  const closePreview = () => {
+    setPreviewOpen(false);
+    setZoomScale(1);
+    setZoomOrigin('50% 50%');
+  };
 
   useEffect(() => {
     setForm(fromProposal(proposal));
     setError(null);
-    setPreviewOpen(false);
+    closePreview();
   }, [proposal]);
 
   useEffect(() => {
     if (!previewOpen) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setPreviewOpen(false);
+      if (event.key === 'Escape') closePreview();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [previewOpen]);
+
+  useEffect(() => {
+    if (!previewOpen || !imagePreview) return;
+    const onWheel = (event: WheelEvent) => {
+      const img = imageRef.current;
+      if (!img) return;
+      event.preventDefault();
+      const rect = img.getBoundingClientRect();
+      const x = ((event.clientX - rect.left) / rect.width) * 100;
+      const y = ((event.clientY - rect.top) / rect.height) * 100;
+      setZoomOrigin(`${Math.min(100, Math.max(0, x))}% ${Math.min(100, Math.max(0, y))}%`);
+      setZoomScale((current) => {
+        const next = event.deltaY < 0 ? current + ZOOM_STEP : current - ZOOM_STEP;
+        return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(next * 100) / 100));
+      });
+    };
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => window.removeEventListener('wheel', onWheel);
+  }, [previewOpen, imagePreview]);
 
   const computed = useMemo(() => {
     try {
@@ -167,6 +200,14 @@ export function ProposalCard({
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((current) => ({ ...current, [key]: value }));
+  };
+
+  const setDocumentKind = (value: FormState['documentKind']) => {
+    setForm((current) => ({
+      ...current,
+      documentKind: value,
+      partyNif: value === 'ticket' ? '' : current.partyNif,
+    }));
   };
 
   const blockers: string[] = [];
@@ -195,14 +236,14 @@ export function ProposalCard({
         settlementDate: form.settlementDate,
         invoiceNumber: form.invoiceNumber,
         partyName: form.partyName,
-        partyNif: form.partyNif,
+        partyNif: isTicket ? '' : form.partyNif,
         concept: form.concept.trim(),
         categoryKey: form.categoryKey,
         taxBaseCents: computed.base,
         vatRateBps: computed.vatRate,
         irpfRateBps: computed.irpfRate,
-        professionalUseBps: readPercent(form.professionalUse),
-        taxDeductibleBps: readPercent(form.taxDeductible),
+        professionalUseBps: isTicket ? 10_000 : readPercent(form.professionalUse),
+        taxDeductibleBps: isTicket ? 10_000 : readPercent(form.taxDeductible),
         expenseNature: form.expenseNature,
         vatTreatment,
         coefficientBps: form.expenseNature === 'fixed_asset' ? readPercent(form.coefficient) : undefined,
@@ -220,36 +261,31 @@ export function ProposalCard({
         <h3 className="text-[13px] font-semibold text-surface-ink">Movimiento propuesto</h3>
       </div>
       <div className={previewUrl ? 'grid gap-3 lg:grid-cols-[220px_1fr]' : 'grid gap-3'}>
-        {previewUrl && <div className="min-h-24 border border-surface-border bg-surface p-2">
-          {previewUrl && (imagePreview || pdfPreview) && (
-            <div>
-              <div className="relative">
-                {imagePreview && (
-                  <img src={previewUrl} alt="" className="max-h-64 w-full object-contain" />
-                )}
-                {pdfPreview && (
-                  <iframe title="Miniatura del PDF" src={previewUrl} className="pointer-events-none h-64 w-full" />
-                )}
-                <button
-                  type="button"
-                  className="absolute inset-0 cursor-zoom-in"
-                  onClick={() => setPreviewOpen(true)}
-                  aria-label="Ver el documento a pantalla completa"
-                />
-              </div>
-              <p className="mt-1 text-[11px] text-surface-accent">Pulsa para verlo a pantalla completa</p>
+        {previewUrl && (imagePreview || pdfPreview) && (
+          <div className="min-h-24 border border-surface-border bg-surface p-2">
+            <div className="relative">
+              {imagePreview && (
+                <img src={previewUrl} alt="" className="max-h-64 w-full object-contain" />
+              )}
+              {pdfPreview && (
+                <iframe title="Miniatura del PDF" src={previewUrl} className="pointer-events-none h-64 w-full" />
+              )}
+              <button
+                type="button"
+                className="absolute inset-0 cursor-zoom-in"
+                onClick={() => setPreviewOpen(true)}
+                aria-label="Ver el documento a pantalla completa"
+              />
             </div>
-          )}
-          {proposal.evidence && (
-            <p className="mt-2 text-[11px] text-surface-muted">«{proposal.evidence}»</p>
-          )}
-        </div>}
-        {!previewUrl && proposal.evidence && (
-          <p className="text-[11px] text-surface-muted">«{proposal.evidence}»</p>
+          </div>
         )}
         <div className="grid gap-2 sm:grid-cols-2">
           <Field label="Documento">
-            <select className={fieldClass} value={form.documentKind} onChange={(e) => set('documentKind', e.target.value as FormState['documentKind'])}>
+            <select
+              className={fieldClass}
+              value={form.documentKind}
+              onChange={(e) => setDocumentKind(e.target.value as FormState['documentKind'])}
+            >
               <option value="invoice">Factura</option>
               <option value="ticket">Ticket o gasto sin factura</option>
             </select>
@@ -279,9 +315,11 @@ export function ProposalCard({
           <Field label="Tercero">
             <input className={fieldClass} value={form.partyName} onChange={(e) => set('partyName', e.target.value)} />
           </Field>
-          <Field label="NIF">
-            <input className={fieldClass} value={form.partyNif} onChange={(e) => set('partyNif', e.target.value)} />
-          </Field>
+          {!isTicket && (
+            <Field label="NIF">
+              <input className={fieldClass} value={form.partyNif} onChange={(e) => set('partyNif', e.target.value)} />
+            </Field>
+          )}
           <Field label="Concepto">
             <input className={fieldClass} value={form.concept} onChange={(e) => set('concept', e.target.value)} />
           </Field>
@@ -297,18 +335,55 @@ export function ProposalCard({
           <Field label="Base (€)">
             <input className={fieldClass} inputMode="decimal" value={form.taxBase} onChange={(e) => set('taxBase', e.target.value)} />
           </Field>
-          <Field label="IVA %">
-            <input className={fieldClass} inputMode="decimal" value={form.vatRate} onChange={(e) => set('vatRate', e.target.value)} />
-          </Field>
+          <div className="block text-[11px] text-surface-muted">
+            IVA
+            <div className="mt-0.5 grid grid-cols-2 gap-1">
+              <label className="block">
+                <span className="sr-only">IVA %</span>
+                <input
+                  className={fieldClass}
+                  inputMode="decimal"
+                  value={form.vatRate}
+                  onChange={(e) => set('vatRate', e.target.value)}
+                  aria-label="IVA %"
+                  placeholder="%"
+                />
+              </label>
+              <label className="block">
+                <span className="sr-only">IVA €</span>
+                <input
+                  className={readonlyFieldClass}
+                  readOnly
+                  tabIndex={-1}
+                  value={computed ? moneyInput(computed.vat) : ''}
+                  aria-label="IVA en euros"
+                  placeholder="€"
+                />
+              </label>
+            </div>
+          </div>
           <Field label="IRPF %">
             <input className={fieldClass} inputMode="decimal" value={form.irpfRate} onChange={(e) => set('irpfRate', e.target.value)} />
           </Field>
-          <Field label="Uso profesional %">
-            <input className={fieldClass} inputMode="decimal" value={form.professionalUse} onChange={(e) => set('professionalUse', e.target.value)} />
+          <Field label="Total (€)">
+            <input
+              className={readonlyFieldClass}
+              readOnly
+              tabIndex={-1}
+              value={computed ? moneyInput(computed.total) : ''}
+              aria-label="Total en euros"
+            />
           </Field>
-          <Field label="Deducible %">
-            <input className={fieldClass} inputMode="decimal" value={form.taxDeductible} onChange={(e) => set('taxDeductible', e.target.value)} />
-          </Field>
+          {!isTicket && (
+            <>
+              <Field label="Uso profesional %">
+                <input className={fieldClass} inputMode="decimal" value={form.professionalUse} onChange={(e) => set('professionalUse', e.target.value)} />
+              </Field>
+              <Field label="Deducible %">
+                <input className={fieldClass} inputMode="decimal" value={form.taxDeductible} onChange={(e) => set('taxDeductible', e.target.value)} />
+              </Field>
+            </>
+          )}
           {computed?.vatRate === 0 && (
             <Field label="Motivo de IVA 0%">
               <select className={fieldClass} value={form.vatTreatment} onChange={(e) => set('vatTreatment', e.target.value)}>
@@ -338,14 +413,9 @@ export function ProposalCard({
           <option key={category.key} value={category.key}>{category.name}</option>
         ))}
       </datalist>
-      <p className="mt-2 text-[12px] text-surface-ink">
-        {computed
-          ? `Se guardará IVA ${formatEuros(computed.vat)}, IRPF ${formatEuros(computed.irpf)} y total ${formatEuros(computed.total)}.`
-          : 'Falta una base válida.'}
-        {proposal.documentTotalCents != null && computed && proposal.documentTotalCents !== computed.total
-          ? ` El documento parecía totalizar ${formatEuros(proposal.documentTotalCents)}.`
-          : ''}
-      </p>
+      {!computed && (
+        <p className="mt-2 text-[12px] text-surface-muted">Falta una base válida.</p>
+      )}
       {(proposal.warnings ?? []).length > 0 && (
         <ul className="mt-1 list-disc pl-4 text-[12px] text-surface-warn">
           {proposal.warnings?.map((warning) => (
@@ -382,14 +452,25 @@ export function ProposalCard({
           role="dialog"
           aria-modal="true"
           aria-label="Documento a pantalla completa"
+          onClick={closePreview}
         >
-          <div className="flex items-center justify-between gap-2 px-3 py-2 text-white">
+          <div
+            className="flex items-center justify-between gap-2 px-3 py-2 text-white"
+            onClick={(event) => event.stopPropagation()}
+          >
             <p className="text-[13px]">Documento</p>
-            <Button onClick={() => setPreviewOpen(false)}>Cerrar</Button>
+            <Button onClick={closePreview}>Cerrar</Button>
           </div>
-          <div className="min-h-0 flex-1">
+          <div className="min-h-0 flex-1 overflow-hidden">
             {imagePreview ? (
-              <img src={previewUrl} alt="Documento adjunto" className="h-full w-full object-contain" />
+              <img
+                ref={imageRef}
+                src={previewUrl}
+                alt="Documento adjunto"
+                className="h-full w-full cursor-zoom-out object-contain"
+                style={{ transform: `scale(${zoomScale})`, transformOrigin: zoomOrigin }}
+                onClick={closePreview}
+              />
             ) : (
               <iframe title="Documento" src={previewUrl} className="h-full w-full bg-surface-field" />
             )}

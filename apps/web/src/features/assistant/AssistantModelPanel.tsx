@@ -194,9 +194,11 @@ export function AssistantSetup() {
 export function AssistantModelBanner({ warm = false }: { warm?: boolean }) {
   const { data } = useAssistantModel(warm);
   const name = data?.modelLabel ?? 'Qwen3-VL 8B Instruct';
+  const size = data?.bytesOnDisk ? formatBytes(data.bytesOnDisk) : null;
   return (
-    <p className="mb-2 border border-surface-border bg-surface-panel px-2 py-1 text-[12px] text-surface-ink" role="status">
+    <p className="text-[11px] text-surface-muted" role="status">
       {name}
+      {size ? ` · ${size}` : ''}
     </p>
   );
 }

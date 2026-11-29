@@ -278,13 +278,25 @@ function toProposal(
     warnings.push('Solo se leyeron las 3 primeras páginas de este documento.');
   }
 
-  const partyNif = asString(item.partyNif)?.replace(/\s/g, '').toUpperCase().slice(0, 20);
+  const kind: 'invoice' | 'ticket' = documentKind === 'ticket' ? 'ticket' : 'invoice';
+  const partyNif =
+    kind === 'ticket'
+      ? undefined
+      : asString(item.partyNif)?.replace(/\s/g, '').toUpperCase().slice(0, 20);
   const evidence = asString(item.evidence)?.slice(0, 400);
+  const professionalUseBps =
+    kind === 'ticket'
+      ? 10_000
+      : (asPercentBps(item.professionalUsePercent ?? item.professionalUseBps) ?? 10_000);
+  const taxDeductibleBps =
+    kind === 'ticket'
+      ? 10_000
+      : (asPercentBps(item.taxDeductiblePercent ?? item.taxDeductibleBps) ?? 10_000);
 
   return {
     id: randomUUID(),
     status: 'pending',
-    documentKind: documentKind === 'ticket' ? 'ticket' : 'invoice',
+    documentKind: kind,
     type,
     invoiceDate,
     fiscalDate,
@@ -303,8 +315,8 @@ function toProposal(
     totalCents,
     documentTotalCents,
     totalMismatch,
-    professionalUseBps: asPercentBps(item.professionalUsePercent ?? item.professionalUseBps) ?? 10_000,
-    taxDeductibleBps: asPercentBps(item.taxDeductiblePercent ?? item.taxDeductibleBps) ?? 10_000,
+    professionalUseBps,
+    taxDeductibleBps,
     deductionOrigin: 'model',
     expenseNature,
     vatTreatment: asTreatment(item.vatTreatment),

@@ -31,6 +31,14 @@ export function applyPartyHistory(proposal: AssistantProposal, history: HistoryS
   );
   if (!agree) return proposal;
 
+  if (proposal.documentKind === 'ticket') {
+    return {
+      ...proposal,
+      categoryKey: first.categoryKey ?? proposal.categoryKey,
+      deductionOrigin: 'history',
+    };
+  }
+
   return {
     ...proposal,
     categoryKey: first.categoryKey ?? proposal.categoryKey,

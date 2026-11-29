@@ -52,6 +52,7 @@ Esquema:
 Reglas:
 - income: factura que emite el autónomo (cliente, saliente). expense: factura o ticket que recibe (proveedor, entrante).
 - ticket: gasto sin número de factura (recibo, ticket). invoice: hay número de factura.
+- Si documentKind es ticket: partyNif debe ser null (el NIF del ticket no sirve) y deja professionalUsePercent y taxDeductiblePercent en null (no aplican a tickets).
 - autonomo_fee: cuota de la Seguridad Social. grant: subvención o ayuda.
 - fixed_asset: bien de inversión (equipo, maquinaria). El material fungible es current.
 - vatTreatment solo si el IVA es 0: exempt, not_subject, reverse_charge, zero_rate u other.
