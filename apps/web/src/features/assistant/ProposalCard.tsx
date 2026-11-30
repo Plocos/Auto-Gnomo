@@ -6,12 +6,109 @@ import {
   parseEurosToCents,
   percentToBps,
   VatTreatments,
+  type AssistantFieldSourceField,
   type AssistantProposal,
   type AssistantProposalType,
   type ExpenseNature,
 } from '@autonomous/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '../../components/ui/primitives';
+
+const FIELD_SOURCE_LABELS: Record<AssistantFieldSourceField, string> = {
+  invoiceDate: 'Fecha',
+  invoiceNumber: 'Número',
+  partyName: 'Tercero',
+  partyNif: 'NIF',
+  taxBaseEuros: 'Base',
+  vatRatePercent: 'IVA %',
+  documentTotalEuros: 'Total',
+  concept: 'Concepto',
+};
+
+function OriginPagePreview({
+  pageUrl,
+  page,
+  box,
+  label,
+}: {
+  pageUrl: string;
+  page: number;
+  box?: [number, number, number, number];
+  label: string;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const highlightRef = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState<{ w: number; h: number } | null>(null);
+
+  const measure = () => {
+    const img = imgRef.current;
+    if (!img) return;
+    const w = img.clientWidth;
+    const h = img.clientHeight;
+    if (w > 0 && h > 0) setSize({ w, h });
+  };
+
+  useEffect(() => {
+    setSize(null);
+  }, [pageUrl]);
+
+  useEffect(() => {
+    const img = imgRef.current;
+    if (!img) return;
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => measure()) : null;
+    ro?.observe(img);
+    window.addEventListener('resize', measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [pageUrl]);
+
+  useEffect(() => {
+    if (!box || !highlightRef.current) return;
+    highlightRef.current.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+  }, [box, pageUrl, size?.w, size?.h]);
+
+  const highlightStyle = useMemo((): React.CSSProperties | null => {
+    if (!box || !size) return null;
+    const [x1, y1, x2, y2] = box;
+    return {
+      left: (x1 / 1000) * size.w,
+      top: (y1 / 1000) * size.h,
+      width: Math.max(4, ((x2 - x1) / 1000) * size.w),
+      height: Math.max(4, ((y2 - y1) / 1000) * size.h),
+    };
+  }, [box, size]);
+
+  return (
+    <div ref={scrollRef} className="relative min-h-48 flex-1 overflow-auto border border-surface-border bg-surface">
+      <div className="relative mx-auto w-fit max-w-full p-2">
+        <img
+          ref={imgRef}
+          src={pageUrl}
+          alt={`Página ${page} del documento`}
+          className="block max-h-[60vh] max-w-full"
+          onLoad={measure}
+        />
+        {highlightStyle && (
+          <div
+            ref={highlightRef}
+            className="pointer-events-none absolute z-10 border-[3px] border-surface-warn outline outline-2 outline-offset-1 outline-surface-warn"
+            style={highlightStyle}
+            aria-label={`Zona de ${label}`}
+          >
+            <div className="absolute inset-0 bg-surface-accent-soft opacity-50" aria-hidden />
+            <span className="absolute -top-6 left-0 whitespace-nowrap border border-surface-warn bg-surface-panel px-1.5 py-0.5 text-[11px] font-medium text-surface-ink">
+              {label}
+            </span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 const TYPES: { value: AssistantProposalType; label: string }[] = [
   { value: 'expense', label: 'Gasto (entrante)' },
@@ -137,12 +234,19 @@ export function ProposalCard({
   const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [originOpen, setOriginOpen] = useState(false);
+  const [originIndex, setOriginIndex] = useState(0);
   const [zoomScale, setZoomScale] = useState(1);
   const [zoomOrigin, setZoomOrigin] = useState('50% 50%');
   const imageRef = useRef<HTMLImageElement>(null);
   const pdfPreview = Boolean(previewUrl && previewMime === 'application/pdf');
   const imagePreview = Boolean(previewUrl && previewMime?.startsWith('image/'));
   const isTicket = form.documentKind === 'ticket';
+  const fieldSources = proposal.fieldSources ?? [];
+  const canShowOrigin = Boolean(previewUrl && fieldSources.length > 0);
+  const activeSource = fieldSources[originIndex] ?? fieldSources[0];
+  const pageImageUrl =
+    previewUrl && activeSource ? `${previewUrl}/pages/${activeSource.page}` : undefined;
 
   const closePreview = () => {
     setPreviewOpen(false);
@@ -150,20 +254,28 @@ export function ProposalCard({
     setZoomOrigin('50% 50%');
   };
 
+  const closeOrigin = () => {
+    setOriginOpen(false);
+  };
+
   useEffect(() => {
     setForm(fromProposal(proposal));
     setError(null);
     closePreview();
+    closeOrigin();
+    setOriginIndex(0);
   }, [proposal]);
 
   useEffect(() => {
-    if (!previewOpen) return;
+    if (!previewOpen && !originOpen) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closePreview();
+      if (event.key !== 'Escape') return;
+      if (originOpen) closeOrigin();
+      else closePreview();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [previewOpen]);
+  }, [previewOpen, originOpen]);
 
   useEffect(() => {
     if (!previewOpen || !imagePreview) return;
@@ -434,6 +546,18 @@ export function ProposalCard({
         <Button variant="default" disabled={busy} onClick={() => void onDiscard().catch((err: unknown) => setError(err instanceof Error ? err.message : 'No se pudo descartar.'))}>
           Descartar
         </Button>
+        {canShowOrigin && (
+          <Button
+            variant="default"
+            disabled={busy}
+            onClick={() => {
+              setOriginIndex(0);
+              setOriginOpen(true);
+            }}
+          >
+            Ver origen
+          </Button>
+        )}
         <label className="min-w-48 flex-1 text-[11px] text-surface-muted">
           Corrección para volver a leer
           <input className={fieldClass} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Es un ticket, no una factura" />
@@ -474,6 +598,74 @@ export function ProposalCard({
             ) : (
               <iframe title="Documento" src={previewUrl} className="h-full w-full bg-surface-field" />
             )}
+          </div>
+        </div>
+      )}
+      {originOpen && canShowOrigin && activeSource && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Origen de los datos en el documento"
+          onClick={closeOrigin}
+        >
+          <div
+            className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden border border-surface-border bg-surface-panel shadow-lg"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-surface-border px-3 py-2">
+              <h4 className="text-[13px] font-semibold text-surface-ink">Origen del documento</h4>
+              <Button onClick={closeOrigin}>Cerrar</Button>
+            </div>
+            <div className="grid min-h-0 flex-1 gap-0 md:grid-cols-[220px_1fr]">
+              <ul className="max-h-48 overflow-y-auto border-b border-surface-border md:max-h-none md:border-b-0 md:border-r">
+                {fieldSources.map((source, index) => {
+                  const selected = index === originIndex;
+                  return (
+                    <li key={`${source.field}-${source.page}-${index}`}>
+                      <button
+                        type="button"
+                        className={`block w-full px-3 py-2 text-left text-[12px] ${
+                          selected
+                            ? 'bg-surface-accent-soft text-surface-ink'
+                            : 'text-surface-muted hover:bg-surface'
+                        }`}
+                        onClick={() => setOriginIndex(index)}
+                        aria-current={selected ? 'true' : undefined}
+                      >
+                        <span className="block font-medium text-surface-ink">
+                          {FIELD_SOURCE_LABELS[source.field] ?? source.field}
+                          {source.box ? '' : ' · sin zona'}
+                        </span>
+                        <span className="mt-0.5 line-clamp-2 block">{source.quote}</span>
+                        <span className="mt-0.5 block text-[11px]">Pág. {source.page}</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              <div className="flex min-h-0 flex-col gap-2 p-3">
+                <p className="text-[12px] text-surface-muted">
+                  <span className="font-medium text-surface-ink">
+                    {FIELD_SOURCE_LABELS[activeSource.field] ?? activeSource.field}:
+                  </span>{' '}
+                  «{activeSource.quote}»
+                </p>
+                {pageImageUrl && (
+                  <OriginPagePreview
+                    pageUrl={pageImageUrl}
+                    page={activeSource.page}
+                    box={activeSource.box}
+                    label={FIELD_SOURCE_LABELS[activeSource.field] ?? activeSource.field}
+                  />
+                )}
+                {!activeSource.box && (
+                  <p className="text-[11px] text-surface-muted">
+                    El modelo no marcó la zona exacta; se muestra la página completa. Vuelve a reconocer para intentarlo de nuevo.
+                  </p>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}

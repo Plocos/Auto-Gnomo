@@ -28,7 +28,7 @@ import { MAX_IMAGES } from './catalog.js';
 import { loadPromptContext } from './context.js';
 import { applyPartyHistory } from './history.js';
 import { constrainCategory, extractJsonObject, normalizeModelOutput } from './parse.js';
-import { prepareDocument, sniffMime } from './preprocess.js';
+import { prepareDocument, prepareDocumentPage, sniffMime } from './preprocess.js';
 import { asksForMovement, asksToSave, contextBlock, movementTurnPrompt, repairPrompt, systemPrompt, textTurnPrompt } from './prompt.js';
 import { proposalToMovementInput, reviewProposal } from './review.js';
 import { chatText, chatVision, clearReadStep, reportReadStep } from './runtime.js';
@@ -1006,6 +1006,26 @@ export function findStoredFile(db: AppDb, fileId: string): AssistantFile {
 
 export function storedFilePath(file: AssistantFile): string {
   return insideDataDir(file.relativePath);
+}
+
+/** JPEG de la página tal como la preparó el reconocimiento (on-demand). */
+export async function loadStoredFilePageJpeg(db: AppDb, fileId: string, page: number): Promise<Buffer> {
+  const file = findStoredFile(db, fileId);
+  let bytes: Buffer;
+  try {
+    bytes = await readFile(storedFilePath(file));
+  } catch {
+    throw new AppError(ErrorCodes.NOT_FOUND, `No encuentro «${file.filename}».`, 404);
+  }
+  try {
+    return await prepareDocumentPage(file.filename, file.mime, bytes, page);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (/no está disponible|no es válida/i.test(message)) {
+      throw new AppError(ErrorCodes.NOT_FOUND, message, 404);
+    }
+    throw new AppError(ErrorCodes.VALIDATION_ERROR, message, 400);
+  }
 }
 
 export async function createSampleThread(db: AppDb): Promise<{ id: string }> {

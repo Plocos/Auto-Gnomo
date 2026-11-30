@@ -14,6 +14,7 @@ import {
   findStoredFile,
   getThread,
   listThreads,
+  loadStoredFilePageJpeg,
   postMessage,
   storedFilePath,
   type Upload,
@@ -116,6 +117,20 @@ export async function registerAssistantRoutes(app: FastifyInstance): Promise<voi
       .header('Content-Length', String(info.size))
       .header('Content-Disposition', `inline; filename="${encodeURIComponent(file.filename)}"`)
       .send(createReadStream(path));
+  });
+
+  app.get('/api/assistant/files/:fileId/pages/:page', async (req, reply) => {
+    const { fileId, page: pageRaw } = req.params as { fileId: string; page: string };
+    const page = Number(pageRaw);
+    if (!Number.isInteger(page) || page < 1) {
+      throw new AppError(ErrorCodes.VALIDATION_ERROR, 'La página debe ser un entero ≥ 1.', 400);
+    }
+    const jpeg = await loadStoredFilePageJpeg(getDb(), fileId, page);
+    return reply
+      .header('Content-Type', 'image/jpeg')
+      .header('Content-Length', String(jpeg.length))
+      .header('Cache-Control', 'private, max-age=300')
+      .send(jpeg);
   });
 
   app.post('/api/assistant/threads/:threadId/messages/:messageId/proposals/:proposalId/accept', async (req) => {

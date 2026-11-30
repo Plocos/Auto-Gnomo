@@ -44,6 +44,14 @@ Esquema:
       "inServiceDate": null,
       "notes": null,
       "evidence": "cita literal corta del documento",
+      "fieldSources": [
+        {
+          "field": "invoiceDate|invoiceNumber|partyName|partyNif|taxBaseEuros|vatRatePercent|documentTotalEuros|concept",
+          "quote": "texto literal leído",
+          "page": 1,
+          "box": [x1, y1, x2, y2]
+        }
+      ],
       "confidence": { "taxBaseEuros": 0.0 }
     }
   ]
@@ -61,7 +69,8 @@ Reglas:
 - Una propuesta por factura, aunque un PDF traiga varias.
 - Si el criterio es devengo, fiscalDate = invoiceDate salvo que la persona diga otra cosa. Si es caja y hay fecha de cobro o pago, fiscalDate = esa fecha.
 - Obedece la indicación de la persona (por ejemplo «es un ticket» o «esto es dieta») por encima de tu primera impresión.
-- No calcules el IVA tú: dame la base, el tipo y el total que pone el documento.`;
+- No calcules el IVA tú: dame la base, el tipo y el total que pone el documento.
+- fieldSources: obligatorio. Una entrada por cada campo clave que hayas leído del documento (no inventes). page es el número de página de la imagen adjunta (1 = primera). box es obligatorio: coordenadas relativas [x1, y1, x2, y2] en rango 0–1000 respecto a esa página (convención Qwen, esquina superior izquierda). La caja debe enmarcar el texto o cifra concretos del quote.`;
 
 export function systemPrompt(): string {
   return SYSTEM;

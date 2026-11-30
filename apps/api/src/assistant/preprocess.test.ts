@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
-import { prepareDocument, sniffMime } from './preprocess.js';
+import { prepareDocument, prepareDocumentPage, sniffMime } from './preprocess.js';
 
 function pdfBytes(stream: string): Buffer {
   const objects = [
@@ -51,5 +51,22 @@ describe('prepareDocument', () => {
     expect(doc.text.toLowerCase()).toContain('factura');
     expect(doc.warnings, doc.warnings.join(' | ')).toEqual([]);
     expect(doc.pages.length).toBeGreaterThan(0);
+  });
+
+  it('devuelve el JPEG de la página 1 de una imagen', async () => {
+    const png = await sharp({
+      create: { width: 64, height: 32, channels: 3, background: { r: 200, g: 200, b: 200 } },
+    })
+      .png()
+      .toBuffer();
+    const jpeg = await prepareDocumentPage('foto.png', 'image/png', png, 1);
+    expect(jpeg.subarray(0, 2).toString('hex')).toBe('ffd8');
+    await expect(prepareDocumentPage('foto.png', 'image/png', png, 2)).rejects.toThrow(/no está disponible/);
+  });
+
+  it('devuelve el JPEG de la página 1 de un PDF', async () => {
+    const stream = 'BT /F1 18 Tf 40 80 Td (Origen) Tj ET';
+    const jpeg = await prepareDocumentPage('factura.pdf', 'application/pdf', pdfBytes(stream), 1);
+    expect(jpeg.subarray(0, 2).toString('hex')).toBe('ffd8');
   });
 });

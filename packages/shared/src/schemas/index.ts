@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   AssistantDocumentKinds,
+  AssistantFieldSourceFields,
   AssistantProposalStatuses,
   AssistantProposalTypes,
   DeductionOrigins,
@@ -178,6 +179,21 @@ export const assistantIssueSchema = z.object({
   code: z.string().optional(),
 });
 
+/** Caja relativa Qwen 0–1000: [x1, y1, x2, y2]. */
+export const assistantFieldBoxSchema = z.tuple([
+  z.number().min(0).max(1000),
+  z.number().min(0).max(1000),
+  z.number().min(0).max(1000),
+  z.number().min(0).max(1000),
+]);
+
+export const assistantFieldSourceSchema = z.object({
+  field: z.enum(AssistantFieldSourceFields),
+  quote: z.string().max(200),
+  page: z.number().int().min(1),
+  box: assistantFieldBoxSchema.optional(),
+});
+
 export const assistantProposalSchema = z.object({
   id: z.string(),
   status: z.enum(AssistantProposalStatuses),
@@ -209,6 +225,7 @@ export const assistantProposalSchema = z.object({
   inServiceDate: z.string().optional(),
   notes: z.string().optional(),
   evidence: z.string().optional(),
+  fieldSources: z.array(assistantFieldSourceSchema).optional(),
   confidence: z.record(z.number()).optional(),
   missingFields: z.array(z.string()).optional(),
   warnings: z.array(z.string()).optional(),

@@ -51,6 +51,18 @@ export type DeductionOrigin = (typeof DeductionOrigins)[number];
 export const AssistantProposalTypes = ['income', 'expense', 'autonomo_fee', 'grant'] as const;
 export type AssistantProposalType = (typeof AssistantProposalTypes)[number];
 
+export const AssistantFieldSourceFields = [
+  'invoiceDate',
+  'invoiceNumber',
+  'partyName',
+  'partyNif',
+  'taxBaseEuros',
+  'vatRatePercent',
+  'documentTotalEuros',
+  'concept',
+] as const;
+export type AssistantFieldSourceField = (typeof AssistantFieldSourceFields)[number];
+
 export const Quarters = ['T1', 'T2', 'T3', 'T4'] as const;
 export type Quarter = (typeof Quarters)[number];
 

@@ -1,15 +1,22 @@
 import {
   amountsAgree,
+  AssistantFieldSourceFields,
   computeIrpfWithholding,
   computeTotal,
   computeVat,
   eurosToCents,
   percentToBps,
+  type AssistantFieldSourceField,
   type AssistantProposal,
   type AssistantProposalType,
   type VatTreatment,
 } from '@autonomous/shared';
 import { randomUUID } from 'node:crypto';
+
+type FieldSource = NonNullable<AssistantProposal['fieldSources']>[number];
+type FieldBox = NonNullable<FieldSource['box']>;
+
+const FIELD_SOURCE_SET = new Set<string>(AssistantFieldSourceFields);
 
 const VAT_SNAP = [0, 400, 1000, 2100];
 
@@ -175,6 +182,77 @@ function asConfidence(value: unknown): Record<string, number> | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
+function clampCoord(n: number): number {
+  return Math.min(1000, Math.max(0, Math.round(n)));
+}
+
+function readBoxCoords(value: unknown): number[] | undefined {
+  if (Array.isArray(value) && value.length >= 4) {
+    return value.slice(0, 4).map((raw) => (typeof raw === 'number' ? raw : Number(raw)));
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    const x1 = obj.x1 ?? obj.left;
+    const y1 = obj.y1 ?? obj.top;
+    const x2 = obj.x2 ?? obj.right;
+    const y2 = obj.y2 ?? obj.bottom;
+    if ([x1, y1, x2, y2].every((n) => n != null)) {
+      return [Number(x1), Number(y1), Number(x2), Number(y2)];
+    }
+  }
+  return undefined;
+}
+
+/** Normaliza [x1,y1,x2,y2] en 0–1000; descarta cajas degeneradas. */
+export function asFieldBox(value: unknown): FieldBox | undefined {
+  const nums = readBoxCoords(value);
+  if (!nums || nums.some((n) => !Number.isFinite(n))) return undefined;
+  let [a, b, c, d] = nums as [number, number, number, number];
+  // Si el modelo mandó 0–1 en vez de 0–1000, escalar antes del clamp.
+  const looksUnit =
+    Math.max(Math.abs(a), Math.abs(b), Math.abs(c), Math.abs(d)) <= 1.0001
+    && Math.max(c - a, d - b, a, b, c, d) > 0;
+  if (looksUnit) {
+    a *= 1000;
+    b *= 1000;
+    c *= 1000;
+    d *= 1000;
+  }
+  let x1 = clampCoord(a);
+  let y1 = clampCoord(b);
+  let x2 = clampCoord(c);
+  let y2 = clampCoord(d);
+  if (x1 > x2) [x1, x2] = [x2, x1];
+  if (y1 > y2) [y1, y2] = [y2, y1];
+  if (x2 - x1 < 2 || y2 - y1 < 2) return undefined;
+  return [x1, y1, x2, y2];
+}
+
+export function asFieldSources(value: unknown): FieldSource[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const out: FieldSource[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const row = item as Record<string, unknown>;
+    const fieldRaw = asString(row.field);
+    if (!fieldRaw || !FIELD_SOURCE_SET.has(fieldRaw) || seen.has(fieldRaw)) continue;
+    const quote = asString(row.quote)?.slice(0, 200);
+    if (!quote) continue;
+    const pageRaw = typeof row.page === 'number' ? row.page : Number(row.page);
+    const page = Number.isFinite(pageRaw) && pageRaw >= 1 ? Math.floor(pageRaw) : 1;
+    const box = asFieldBox(row.box ?? row.bbox_2d ?? row.bbox ?? row.bbox2d);
+    seen.add(fieldRaw);
+    out.push({
+      field: fieldRaw as AssistantFieldSourceField,
+      quote,
+      page,
+      ...(box ? { box } : {}),
+    });
+  }
+  return out.length ? out : undefined;
+}
+
 function baseFromTotal(totalCents: number, vatBps: number, irpfBps: number): number | undefined {
   const denom = 10_000 + vatBps - irpfBps;
   if (denom <= 0) return undefined;
@@ -284,6 +362,7 @@ function toProposal(
       ? undefined
       : asString(item.partyNif)?.replace(/\s/g, '').toUpperCase().slice(0, 20);
   const evidence = asString(item.evidence)?.slice(0, 400);
+  const fieldSources = asFieldSources(item.fieldSources);
   const professionalUseBps =
     kind === 'ticket'
       ? 10_000
@@ -324,6 +403,7 @@ function toProposal(
     inServiceDate: asDate(item.inServiceDate) ?? (expenseNature === 'fixed_asset' ? fiscalDate : undefined),
     notes: asString(item.notes)?.slice(0, 2000),
     evidence,
+    fieldSources,
     confidence: asConfidence(item.confidence),
     missingFields,
     warnings,

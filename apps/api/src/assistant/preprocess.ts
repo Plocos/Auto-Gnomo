@@ -134,6 +134,24 @@ export async function prepareDocument(
   throw new Error(`«${filename}» no es una imagen ni un PDF.`);
 }
 
+/** JPEG de una página tal como la ve el modelo (misma prep que el reconocimiento). */
+export async function prepareDocumentPage(
+  filename: string,
+  mime: string,
+  bytes: Buffer,
+  page: number,
+): Promise<Buffer> {
+  if (!Number.isInteger(page) || page < 1) {
+    throw new Error(`La página ${page} no es válida.`);
+  }
+  const doc = await prepareDocument(filename, mime, bytes);
+  const found = doc.pages.find((item) => item.page === page);
+  if (!found) {
+    throw new Error(`La página ${page} de «${filename}» no está disponible.`);
+  }
+  return found.bytes;
+}
+
 async function preparePdf(filename: string, bytes: Buffer): Promise<PreparedDocument> {
   const pdfjs = await loadPdfjs();
   let doc: PdfDoc;

@@ -4,6 +4,8 @@ import { applyPartyHistory, type HistorySample } from './history.js';
 import {
   asDate,
   asEurosToCents,
+  asFieldBox,
+  asFieldSources,
   constrainCategory,
   extractJsonObject,
   normalizeModelOutput,
@@ -144,6 +146,64 @@ describe('normalizeModelOutput', () => {
     );
     expect(proposals[0]?.fiscalDate).toBe('2026-02-02');
     expect(proposals[0]?.documentKind).toBe('invoice');
+  });
+
+  it('conserva fieldSources con cajas normalizadas', () => {
+    const { proposals } = normalizeModelOutput({
+      proposals: [
+        {
+          type: 'expense',
+          documentKind: 'invoice',
+          concept: 'Folios',
+          invoiceDate: '2026-03-12',
+          taxBaseEuros: 10,
+          vatRatePercent: 21,
+          fieldSources: [
+            { field: 'taxBaseEuros', quote: '10,00 €', page: 1, box: [800, 100, 100, 50] },
+            { field: 'unknown', quote: 'x', page: 1, box: [0, 0, 10, 10] },
+            { field: 'concept', quote: '', page: 1 },
+            { field: 'partyName', quote: 'Norte', page: 2 },
+          ],
+        },
+      ],
+    });
+    expect(proposals[0]?.fieldSources).toEqual([
+      { field: 'taxBaseEuros', quote: '10,00 €', page: 1, box: [100, 50, 800, 100] },
+      { field: 'partyName', quote: 'Norte', page: 2 },
+    ]);
+  });
+});
+
+describe('fieldSources y cajas', () => {
+  it('ordena esquinas y descarta cajas degeneradas o fuera de rango', () => {
+    expect(asFieldBox([900, 10, 100, 200])).toEqual([100, 10, 900, 200]);
+    expect(asFieldBox([-50, 0, 1200, 500])).toEqual([0, 0, 1000, 500]);
+    expect(asFieldBox([10, 10, 11, 11])).toBeUndefined();
+    expect(asFieldBox([1, 2, 3])).toBeUndefined();
+  });
+
+  it('acepta bbox_2d, objeto y escala 0–1', () => {
+    expect(asFieldBox({ x1: 100, y1: 50, x2: 400, y2: 80 })).toEqual([100, 50, 400, 80]);
+    expect(asFieldBox([0.1, 0.2, 0.5, 0.4])).toEqual([100, 200, 500, 400]);
+    expect(
+      asFieldSources([
+        { field: 'partyNif', quote: 'B123', page: 1, bbox_2d: [10, 20, 200, 60] },
+      ]),
+    ).toEqual([{ field: 'partyNif', quote: 'B123', page: 1, box: [10, 20, 200, 60] }]);
+  });
+
+  it('filtra fields inválidos y duplicados', () => {
+    expect(
+      asFieldSources([
+        { field: 'invoiceDate', quote: '12/03/2026', page: 1, box: [10, 10, 100, 40] },
+        { field: 'invoiceDate', quote: 'otra', page: 1 },
+        { field: 'foo', quote: 'bar', page: 1 },
+        { field: 'concept', quote: '  Folios  ', page: '2' },
+      ]),
+    ).toEqual([
+      { field: 'invoiceDate', quote: '12/03/2026', page: 1, box: [10, 10, 100, 40] },
+      { field: 'concept', quote: 'Folios', page: 2 },
+    ]);
   });
 });
 
