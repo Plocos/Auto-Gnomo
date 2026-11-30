@@ -739,7 +739,7 @@ async function recognizeInner(
     });
   } catch {
     try {
-      const repaired = await chatVision(systemPrompt(), repairPrompt(modelText), []);
+      const repaired = await chatVision(systemPrompt(), repairPrompt(modelText), images);
       reportReadStep(4, 'Ordenando los datos');
       normalized = normalizeModelOutput(extractJsonObject(repaired), {
         files: prepared.map((doc) => ({

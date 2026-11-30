@@ -44,6 +44,19 @@ describe('prepareDocument', () => {
     expect(out.height! % 32).toBe(0);
   });
 
+  it('limita fotos grandes a 1280 px en el lado mayor', async () => {
+    const png = await sharp({
+      create: { width: 4000, height: 3000, channels: 3, background: { r: 220, g: 220, b: 220 } },
+    })
+      .png()
+      .toBuffer();
+    const doc = await prepareDocument('movil.png', 'image/png', png);
+    const out = await sharp(doc.pages[0]!.bytes).metadata();
+    expect(Math.max(out.width!, out.height!)).toBeLessThanOrEqual(1280);
+    expect(out.width! % 32).toBe(0);
+    expect(out.height! % 32).toBe(0);
+  });
+
   it('saca texto e imagen de un PDF de una página', async () => {
     const stream = 'BT /F1 18 Tf 40 80 Td (Factura 1210) Tj ET';
     const doc = await prepareDocument('factura.pdf', 'application/pdf', pdfBytes(stream));

@@ -89,7 +89,8 @@ export function sniffMime(filename: string, declared: string): string | null {
 
 /** Qwen3-VL agrupa la imagen en bloques de 32 px. Un lado que no es múltiplo hace fallar mtmd. */
 const VISION_FACTOR = 32;
-const VISION_MAX_EDGE = 1024;
+/** Techo para fotos de móvil (equilibrado con ctx 8192 / VRAM típica). */
+const VISION_MAX_EDGE = 1280;
 
 async function toJpeg(bytes: Buffer): Promise<Buffer> {
   const meta = await sharp(bytes, { failOn: 'none' }).rotate().metadata();
@@ -110,7 +111,7 @@ async function toJpeg(bytes: Buffer): Promise<Buffer> {
       background: { r: 255, g: 255, b: 255 },
     })
     .flatten({ background: { r: 255, g: 255, b: 255 } })
-    .jpeg({ quality: 80 })
+    .jpeg({ quality: 90 })
     .toBuffer();
 }
 

@@ -63,7 +63,8 @@ function pidPath(): string {
 }
 
 /** Si cambia, el motor que ya esté en marcha se reinicia para aplicar los límites de imagen. */
-const LAUNCH_STAMP = 'ctx=8192;image-min-tokens=4;image-max-tokens=768';
+/** 8192 evita OOM en GPUs modestas; 1024 tokens/imagen mejora tipografía fina vs 768. */
+const LAUNCH_STAMP = 'ctx=8192;image-min-tokens=4;image-max-tokens=1024';
 
 function launchStampPath(): string {
   return join(dir(), 'server.launch');
@@ -468,7 +469,7 @@ async function spawnServer(): Promise<void> {
       '--image-min-tokens',
       '4',
       '--image-max-tokens',
-      '768',
+      '1024',
       '--host',
       '127.0.0.1',
       '--port',
