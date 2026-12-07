@@ -9,6 +9,7 @@ import {
   constrainCategory,
   extractJsonObject,
   normalizeModelOutput,
+  proposalNeedsLineSplit,
   type SourceFileMeta,
 } from './parse.js';
 import { asksForMovement, asksToSave } from './prompt.js';
@@ -85,7 +86,7 @@ describe('normalizeModelOutput', () => {
     expect(proposal?.partyNif).toBeUndefined();
   });
 
-  it('en ticket descarta NIF y fuerza uso/deducible al 100%', () => {
+  it('en ticket descarta NIF y respeta uso/deducible por línea', () => {
     const { proposals } = normalizeModelOutput({
       proposals: [
         {
@@ -104,8 +105,9 @@ describe('normalizeModelOutput', () => {
     const proposal = proposals[0];
     expect(proposal?.documentKind).toBe('ticket');
     expect(proposal?.partyNif).toBeUndefined();
-    expect(proposal?.professionalUseBps).toBe(10_000);
-    expect(proposal?.taxDeductibleBps).toBe(10_000);
+    expect(proposal?.professionalUseBps).toBe(5000);
+    expect(proposal?.taxDeductibleBps).toBe(4000);
+    expect(proposal?.lines?.[0]?.professionalUseBps).toBe(5000);
   });
 
   it('ajusta un 21,1% al 21 y exige coeficiente en inmovilizado', () => {
@@ -171,6 +173,131 @@ describe('normalizeModelOutput', () => {
       { field: 'taxBaseEuros', quote: '10,00 €', page: 1, box: [100, 50, 800, 100] },
       { field: 'partyName', quote: 'Norte', page: 2 },
     ]);
+  });
+
+  it('parte un ticket multi-IVA en varias líneas', () => {
+    const { proposals } = normalizeModelOutput({
+      proposals: [
+        {
+          type: 'expense',
+          documentKind: 'ticket',
+          invoiceDate: '2026-11-28',
+          partyName: 'Primark',
+          invoiceNumber: 'SNV003040400000008679',
+          documentTotalEuros: 23.3,
+          lines: [
+            { concept: 'Haribo', lineTotalEuros: 1.3, vatRatePercent: 10 },
+            { concept: 'Camiseta térmica s', lineTotalEuros: 11, vatRatePercent: 21 },
+            { concept: 'Camiseta térmica s', lineTotalEuros: 11, vatRatePercent: 21 },
+          ],
+        },
+      ],
+    });
+    const proposal = proposals[0];
+    expect(proposal?.lines).toHaveLength(3);
+    expect(proposal?.lines?.[0]?.vatRateBps).toBe(1000);
+    expect(proposal?.lines?.[1]?.vatRateBps).toBe(2100);
+    expect(proposal?.documentTotalCents).toBe(2330);
+    expect(proposal?.totalMismatch).toBe(false);
+    const sum = (proposal?.lines ?? []).reduce((acc, line) => acc + (line.totalCents ?? 0), 0);
+    expect(sum).toBe(2330);
+  });
+
+  it('pide separar líneas si el modelo resume varios artículos en una', () => {
+    const collapsed = normalizeModelOutput({
+      summary: 'Gasto en Primark por compra de 3 artículos, total 23,30 €.',
+      proposals: [
+        {
+          type: 'expense',
+          documentKind: 'ticket',
+          concept: 'Compra de 3 artículos',
+          invoiceDate: '2026-11-28',
+          taxBaseEuros: 19.36,
+          vatRatePercent: 21,
+          documentTotalEuros: 23.3,
+        },
+      ],
+    }).proposals[0]!;
+    expect(proposalNeedsLineSplit(collapsed, 'compra de 3 artículos')).toBe(true);
+
+    const split = normalizeModelOutput({
+      proposals: [
+        {
+          type: 'expense',
+          documentKind: 'ticket',
+          invoiceDate: '2026-11-28',
+          documentTotalEuros: 23.3,
+          lines: [
+            { concept: 'Haribo', lineTotalEuros: 1.3, vatRatePercent: 10 },
+            { concept: 'Camiseta térmica s', lineTotalEuros: 11, vatRatePercent: 21 },
+            { concept: 'Camiseta térmica s', lineTotalEuros: 11, vatRatePercent: 21 },
+          ],
+        },
+      ],
+    }).proposals[0]!;
+    expect(proposalNeedsLineSplit(split, 'compra de 3 artículos')).toBe(false);
+  });
+
+  it('trata como IVA incluido los precios de ticket puestos en la base', () => {
+    const { proposals } = normalizeModelOutput({
+      summary: 'Ticket de compra en Primark con 3 artículos, IVA 21% y 10%, total 23,30 €.',
+      proposals: [
+        {
+          type: 'expense',
+          documentKind: 'ticket',
+          invoiceDate: '2026-11-28',
+          partyName: 'Primark Tiendas S.L.U.',
+          documentTotalEuros: 23.3,
+          lines: [
+            { concept: 'Haribo', taxBaseEuros: 1.3, vatRatePercent: 21 },
+            { concept: 'Camiseta térmica s', taxBaseEuros: 11, vatRatePercent: 21 },
+            { concept: 'Camiseta térmica s', taxBaseEuros: 11, vatRatePercent: 21 },
+          ],
+        },
+      ],
+    });
+    const proposal = proposals[0];
+    expect(proposal?.totalMismatch).toBe(false);
+    expect(proposal?.lines?.[0]).toMatchObject({
+      concept: 'Haribo',
+      vatRateBps: 1000,
+      taxBaseCents: 118,
+      vatCents: 12,
+      totalCents: 130,
+    });
+    expect(proposal?.lines?.[1]).toMatchObject({
+      vatRateBps: 2100,
+      taxBaseCents: 909,
+      vatCents: 191,
+      totalCents: 1100,
+    });
+    expect(proposal?.lines?.[2]).toMatchObject({
+      vatRateBps: 2100,
+      taxBaseCents: 909,
+      vatCents: 191,
+      totalCents: 1100,
+    });
+    const sum = (proposal?.lines ?? []).reduce((acc, line) => acc + (line.totalCents ?? 0), 0);
+    expect(sum).toBe(2330);
+  });
+
+  it('convierte el formato plano antiguo en una sola línea', () => {
+    const { proposals } = normalizeModelOutput({
+      proposals: [
+        {
+          type: 'expense',
+          documentKind: 'invoice',
+          concept: 'Folios',
+          invoiceDate: '2026-03-12',
+          taxBaseEuros: 10,
+          vatRatePercent: 21,
+          documentTotalEuros: 12.1,
+        },
+      ],
+    });
+    expect(proposals[0]?.lines).toHaveLength(1);
+    expect(proposals[0]?.lines?.[0]?.concept).toBe('Folios');
+    expect(proposals[0]?.lines?.[0]?.taxBaseCents).toBe(1000);
   });
 });
 
@@ -296,32 +423,34 @@ describe('histórico del tercero', () => {
 });
 
 describe('assistantAcceptSchema', () => {
-  it('rechaza una propuesta sin concepto', () => {
+  it('rechaza una propuesta sin líneas', () => {
     const result = assistantAcceptSchema.safeParse({
       documentKind: 'invoice',
       type: 'expense',
       invoiceDate: '2026-01-01',
       fiscalDate: '2026-01-01',
-      concept: '',
-      taxBaseCents: 100,
-      vatRateBps: 2100,
+      lines: [],
     });
     expect(result.success).toBe(false);
   });
 
-  it('acepta un gasto con base y deja el origen para el servidor', () => {
+  it('acepta un gasto con líneas y deja el coeficiente para el servidor', () => {
     const result = assistantAcceptSchema.safeParse({
       documentKind: 'ticket',
       type: 'expense',
       invoiceDate: '2026-01-01',
       fiscalDate: '2026-01-01',
-      concept: 'Ticket',
-      taxBaseCents: 100,
-      vatRateBps: 2100,
-      expenseNature: 'fixed_asset',
+      lines: [
+        {
+          concept: 'Ticket',
+          taxBaseCents: 100,
+          vatRateBps: 2100,
+          expenseNature: 'fixed_asset',
+        },
+      ],
     });
     expect(result.success).toBe(true);
-    if (result.success) expect(result.data.coefficientBps).toBeUndefined();
+    if (result.success) expect(result.data.lines[0]?.coefficientBps).toBeUndefined();
   });
 });
 

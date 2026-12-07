@@ -153,10 +153,10 @@ function insertMovementRow(
       irpf_rate_bps, irpf_withheld_cents, total_cents, settled_cents,
       professional_use_bps, tax_deductible_bps, expense_nature, vat_treatment,
       status, source, notes, professional_justification, corrects_movement_id,
-      correction_reason, asset_id, document_id, accrual_start_date, accrual_end_date,
+      correction_reason, asset_id, document_id, document_group_id, accrual_start_date, accrual_end_date,
       created_by, created_at, updated_at
     ) VALUES (
-      ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+      ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
     )`,
   ).run(
     id,
@@ -194,6 +194,7 @@ function insertMovementRow(
     movement.correctionReason ?? null,
     movement.assetId ?? null,
     movement.documentId ?? null,
+    movement.documentGroupId ?? null,
     movement.accrualStartDate ?? null,
     movement.accrualEndDate ?? null,
     createdBy,
@@ -340,7 +341,7 @@ export async function updateMovement(
       irpf_rate_bps = ?, irpf_withheld_cents = ?, total_cents = ?, settled_cents = ?,
       professional_use_bps = ?, tax_deductible_bps = ?, expense_nature = ?, vat_treatment = ?,
       status = ?, source = ?, notes = ?, professional_justification = ?, corrects_movement_id = ?,
-      correction_reason = ?, asset_id = ?, document_id = ?, accrual_start_date = ?, accrual_end_date = ?,
+      correction_reason = ?, asset_id = ?, document_id = ?, document_group_id = ?, accrual_start_date = ?, accrual_end_date = ?,
       updated_at = ?
      WHERE id = ?`,
   ).run(
@@ -377,6 +378,7 @@ export async function updateMovement(
     movement.correctionReason ?? null,
     movement.assetId ?? null,
     movement.documentId ?? null,
+    movement.documentGroupId ?? null,
     movement.accrualStartDate ?? null,
     movement.accrualEndDate ?? null,
     now,

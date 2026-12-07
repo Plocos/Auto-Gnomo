@@ -292,6 +292,15 @@ const migrations: Migration[] = [
       `);
     },
   },
+  {
+    id: '008_document_group',
+    up: (db) => {
+      db.exec(`
+        ALTER TABLE movements ADD COLUMN document_group_id TEXT;
+        CREATE INDEX IF NOT EXISTS idx_movements_document_group ON movements(document_group_id);
+      `);
+    },
+  },
 ];
 
 export function runMigrations(db: AppDb): void {

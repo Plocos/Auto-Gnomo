@@ -31,19 +31,29 @@ export function applyPartyHistory(proposal: AssistantProposal, history: HistoryS
   );
   if (!agree) return proposal;
 
-  if (proposal.documentKind === 'ticket') {
+  const patchLine = <T extends { categoryKey?: string; professionalUseBps?: number; taxDeductibleBps?: number; deductionOrigin?: 'model' | 'history' }>(
+    line: T,
+  ): T => {
+    if (proposal.documentKind === 'ticket') {
+      return {
+        ...line,
+        categoryKey: first.categoryKey ?? line.categoryKey,
+        deductionOrigin: 'history',
+      };
+    }
     return {
-      ...proposal,
-      categoryKey: first.categoryKey ?? proposal.categoryKey,
+      ...line,
+      categoryKey: first.categoryKey ?? line.categoryKey,
+      professionalUseBps: first.professionalUseBps,
+      taxDeductibleBps: first.taxDeductibleBps,
       deductionOrigin: 'history',
     };
-  }
+  };
 
+  const lines = (proposal.lines ?? []).map(patchLine);
+  const header = patchLine(proposal);
   return {
-    ...proposal,
-    categoryKey: first.categoryKey ?? proposal.categoryKey,
-    professionalUseBps: first.professionalUseBps,
-    taxDeductibleBps: first.taxDeductibleBps,
-    deductionOrigin: 'history',
+    ...header,
+    lines: lines.length ? lines : proposal.lines,
   };
 }

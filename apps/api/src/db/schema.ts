@@ -72,6 +72,7 @@ export type MovementRow = {
   correction_reason: string | null;
   asset_id: string | null;
   document_id: string | null;
+  document_group_id: string | null;
   accrual_start_date: string | null;
   accrual_end_date: string | null;
   created_by: string | null;
@@ -231,6 +232,7 @@ export function movementToDoc(row: MovementRow): Record<string, unknown> {
     correctionReason: row.correction_reason ?? undefined,
     assetId: row.asset_id ?? undefined,
     documentId: row.document_id ?? undefined,
+    documentGroupId: row.document_group_id ?? undefined,
     accrualStartDate: row.accrual_start_date ?? undefined,
     accrualEndDate: row.accrual_end_date ?? undefined,
     createdBy: row.created_by ?? undefined,

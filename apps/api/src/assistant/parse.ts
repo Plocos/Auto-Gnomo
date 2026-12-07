@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto';
 
 type FieldSource = NonNullable<AssistantProposal['fieldSources']>[number];
 type FieldBox = NonNullable<FieldSource['box']>;
+type ProposalLine = NonNullable<AssistantProposal['lines']>[number];
 
 const FIELD_SOURCE_SET = new Set<string>(AssistantFieldSourceFields);
 
@@ -259,6 +260,81 @@ function baseFromTotal(totalCents: number, vatBps: number, irpfBps: number): num
   return Math.round((totalCents * 10_000) / denom);
 }
 
+function mentionedVatRatesBps(text: string): number[] {
+  const found = new Set<number>();
+  for (const match of text.matchAll(/(\d{1,2}(?:[.,]\d{1,2})?)\s*%/g)) {
+    const percent = Number(match[1]?.replace(',', '.'));
+    if (!Number.isFinite(percent)) continue;
+    const bps = percentToBps(percent);
+    if (VAT_SNAP.includes(bps) && bps > 0) found.add(bps);
+  }
+  return [...found].sort((a, b) => a - b);
+}
+
+function recomputeLineFromGross(line: ProposalLine, grossCents: number, vatRateBps: number): ProposalLine {
+  const irpfRateBps = line.irpfRateBps ?? 0;
+  const taxBaseCents = baseFromTotal(grossCents, vatRateBps, irpfRateBps);
+  if (taxBaseCents == null) return line;
+  const vatCents = computeVat(taxBaseCents, vatRateBps);
+  const irpfWithheldCents = computeIrpfWithholding(taxBaseCents, irpfRateBps);
+  const totalCents = computeTotal(taxBaseCents, vatCents, irpfWithheldCents);
+  return {
+    ...line,
+    taxBaseCents,
+    vatRateBps,
+    vatCents,
+    irpfWithheldCents,
+    totalCents,
+  };
+}
+
+/** El precio que aparece menos veces se queda con el tipo menor, si no hay empate. */
+function assignMinorityRate(lines: ProposalLine[], rates: number[]): ProposalLine[] {
+  if (rates.length !== 2) return lines;
+  const [lower, higher] = rates;
+  const used = new Set(lines.map((line) => line.vatRateBps ?? 0));
+  if (used.size !== 1) return lines;
+  const only = [...used][0];
+  if (only !== lower && only !== higher) return lines;
+
+  const counts = new Map<number, number>();
+  for (const line of lines) {
+    if (line.taxBaseCents == null) return lines;
+    counts.set(line.taxBaseCents, (counts.get(line.taxBaseCents) ?? 0) + 1);
+  }
+  if (counts.size < 2) return lines;
+  const minCount = Math.min(...counts.values());
+  const minority = [...counts.entries()].filter(([, count]) => count === minCount);
+  if (minority.length !== 1) return lines;
+  const minorityPrice = minority[0]?.[0];
+  return lines.map((line) => ({
+    ...line,
+    vatRateBps: line.taxBaseCents === minorityPrice ? lower : higher,
+  }));
+}
+
+/**
+ * Si la suma de las bases es el total del ticket y la suma con IVA no,
+ * esas bases son el precio de estantería (IVA incluido).
+ */
+function reinterpretInclusivePrices(
+  lines: ProposalLine[],
+  documentTotalCents: number | undefined,
+  summary: string,
+): ProposalLine[] {
+  if (documentTotalCents == null || lines.length === 0) return lines;
+  if (!lines.every((line) => line.taxBaseCents != null && line.totalCents != null && (line.vatRateBps ?? 0) > 0)) {
+    return lines;
+  }
+  const bases = lines.reduce((sum, line) => sum + (line.taxBaseCents ?? 0), 0);
+  const totals = lines.reduce((sum, line) => sum + (line.totalCents ?? 0), 0);
+  if (!amountsAgree(bases, documentTotalCents, 2) || amountsAgree(totals, documentTotalCents, 2)) return lines;
+
+  const rates = mentionedVatRatesBps(summary);
+  const rated = rates.length === 2 ? assignMinorityRate(lines, rates) : lines;
+  return rated.map((line) => recomputeLineFromGross(line, line.taxBaseCents ?? 0, line.vatRateBps ?? 0));
+}
+
 function matchFile(sourceFile: string | undefined, files: SourceFileMeta[]): SourceFileMeta | undefined {
   if (files.length === 1) return files[0];
   if (!sourceFile) return undefined;
@@ -278,6 +354,16 @@ function readEnvelope(value: unknown): { summary: string; items: unknown[] } {
   return { summary, items: [] };
 }
 
+/** El modelo vio varios artículos pero dejó una sola línea, o el IVA único no cuadra con el total. */
+export function proposalNeedsLineSplit(proposal: AssistantProposal, summary = ''): boolean {
+  const lineCount = proposal.lines?.length ?? 0;
+  const blob = [summary, proposal.concept, ...(proposal.lines ?? []).map((line) => line.concept ?? '')].join('\n');
+  const mentioned = blob.match(/\b(\d{1,2})\s+art[ií]culos?\b/i);
+  const count = mentioned ? Number(mentioned[1]) : 0;
+  if (count >= 2 && lineCount < count) return true;
+  return lineCount <= 1 && proposal.totalMismatch === true;
+}
+
 export function normalizeModelOutput(
   value: unknown,
   opts: {
@@ -289,14 +375,119 @@ export function normalizeModelOutput(
   const files = opts.files ?? [];
   const proposals = items
     .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && !Array.isArray(item))
-    .map((item) => toProposal(item, files, opts.temporalCriterion ?? 'devengo'));
+    .map((item) => toProposal(item, files, opts.temporalCriterion ?? 'devengo', summary));
   return { summary, proposals };
+}
+
+function toLine(
+  raw: Record<string, unknown>,
+  type: AssistantProposalType,
+  fiscalDate: string | undefined,
+  headerDefaults: {
+    concept?: string;
+    categoryKey?: string;
+    taxBaseCents?: number;
+    vatRateBps?: number;
+    irpfRateBps?: number;
+    professionalUseBps?: number;
+    taxDeductibleBps?: number;
+    expenseNature?: 'current' | 'fixed_asset';
+    vatTreatment?: VatTreatment;
+    coefficientBps?: number;
+    inServiceDate?: string;
+    notes?: string;
+  },
+  warnings: string[],
+  missingFields: string[],
+): ProposalLine {
+  const concept = asString(raw.concept)?.slice(0, 500) ?? headerDefaults.concept;
+  let taxBaseCents = asEurosToCents(raw.taxBaseEuros ?? raw.taxBaseCents);
+  const vatRateBps =
+    asPercentBps(raw.vatRatePercent ?? raw.vatRateBps, true) ?? headerDefaults.vatRateBps ?? 0;
+  const irpfRateBps =
+    asPercentBps(raw.irpfRatePercent ?? raw.irpfRateBps) ?? headerDefaults.irpfRateBps ?? 0;
+  const lineTotalCents = asEurosToCents(raw.lineTotalEuros ?? raw.totalEuros ?? raw.totalCents);
+
+  if (taxBaseCents == null && lineTotalCents != null) {
+    taxBaseCents = baseFromTotal(lineTotalCents, vatRateBps, irpfRateBps);
+  }
+  if (taxBaseCents == null) taxBaseCents = headerDefaults.taxBaseCents;
+
+  if (
+    raw.vatRatePercent == null &&
+    raw.vatRateBps == null &&
+    headerDefaults.vatRateBps == null &&
+    type !== 'autonomo_fee'
+  ) {
+    if (!missingFields.includes('vatRateBps')) {
+      missingFields.push('vatRateBps');
+      warnings.push('No se leyó el IVA en alguna línea; se dejó en 0% para que lo confirmes.');
+    }
+  }
+
+  const vatCents = taxBaseCents == null ? undefined : computeVat(taxBaseCents, vatRateBps);
+  const irpfWithheldCents =
+    taxBaseCents == null ? undefined : computeIrpfWithholding(taxBaseCents, irpfRateBps);
+  const totalCents =
+    taxBaseCents == null || vatCents == null || irpfWithheldCents == null
+      ? undefined
+      : computeTotal(taxBaseCents, vatCents, irpfWithheldCents);
+
+  const expenseNature =
+    type === 'income' || type === 'grant'
+      ? 'current'
+      : asNature(raw.expenseNature ?? headerDefaults.expenseNature);
+  const coefficientBps =
+    asPercentBps(raw.coefficientPercent ?? raw.coefficientBps) ?? headerDefaults.coefficientBps;
+  if (expenseNature === 'fixed_asset' && (coefficientBps == null || coefficientBps <= 0)) {
+    if (!missingFields.includes('coefficientBps')) {
+      missingFields.push('coefficientBps');
+      warnings.push('Hay una línea de inmovilizado sin coeficiente de amortización.');
+    }
+  }
+
+  const professionalUseBps =
+    asPercentBps(raw.professionalUsePercent ?? raw.professionalUseBps) ??
+    headerDefaults.professionalUseBps ??
+    10_000;
+  const taxDeductibleBps =
+    asPercentBps(raw.taxDeductiblePercent ?? raw.taxDeductibleBps) ??
+    headerDefaults.taxDeductibleBps ??
+    10_000;
+
+  if (!concept) missingFields.push('concept');
+  if (taxBaseCents == null) missingFields.push('taxBaseCents');
+
+  return {
+    id: randomUUID(),
+    concept,
+    categoryKey: asString(raw.categoryKey)?.slice(0, 80) ?? headerDefaults.categoryKey,
+    taxBaseCents,
+    vatRateBps,
+    vatCents,
+    irpfRateBps,
+    irpfWithheldCents,
+    totalCents,
+    professionalUseBps,
+    taxDeductibleBps,
+    deductionOrigin: 'model',
+    expenseNature,
+    vatTreatment: asTreatment(raw.vatTreatment) ?? headerDefaults.vatTreatment,
+    coefficientBps,
+    inServiceDate:
+      asDate(raw.inServiceDate) ??
+      headerDefaults.inServiceDate ??
+      (expenseNature === 'fixed_asset' ? fiscalDate : undefined),
+    notes: asString(raw.notes)?.slice(0, 2000) ?? headerDefaults.notes,
+    fieldSources: asFieldSources(raw.fieldSources),
+  };
 }
 
 function toProposal(
   item: Record<string, unknown>,
   files: SourceFileMeta[],
   temporalCriterion: 'devengo' | 'caja',
+  summary: string,
 ): AssistantProposal {
   const warnings: string[] = [];
   const missingFields: string[] = [];
@@ -309,47 +500,77 @@ function toProposal(
   if (!fiscalDate && temporalCriterion === 'caja' && settlementDate) fiscalDate = settlementDate;
   if (!fiscalDate) fiscalDate = invoiceDate;
 
-  let taxBaseCents = asEurosToCents(item.taxBaseEuros ?? item.taxBaseCents);
-  const vatRateBps = asPercentBps(item.vatRatePercent ?? item.vatRateBps, true);
-  const irpfRateBps = asPercentBps(item.irpfRatePercent ?? item.irpfRateBps) ?? 0;
+  const headerTaxBase = asEurosToCents(item.taxBaseEuros ?? item.taxBaseCents);
+  const headerVat = asPercentBps(item.vatRatePercent ?? item.vatRateBps, true);
+  const headerIrpf = asPercentBps(item.irpfRatePercent ?? item.irpfRateBps) ?? 0;
   const documentTotalCents = asEurosToCents(item.documentTotalEuros ?? item.totalEuros ?? item.totalCents);
-  const usedVat = vatRateBps ?? 0;
 
-  if (taxBaseCents == null && documentTotalCents != null) {
-    taxBaseCents = baseFromTotal(documentTotalCents, usedVat, irpfRateBps);
-  }
+  const headerDefaults = {
+    concept: asString(item.concept)?.slice(0, 500),
+    categoryKey: asString(item.categoryKey)?.slice(0, 80),
+    taxBaseCents:
+      headerTaxBase ??
+      (documentTotalCents != null && headerVat != null
+        ? baseFromTotal(documentTotalCents, headerVat, headerIrpf)
+        : undefined),
+    vatRateBps: headerVat,
+    irpfRateBps: headerIrpf,
+    professionalUseBps: asPercentBps(item.professionalUsePercent ?? item.professionalUseBps) ?? 10_000,
+    taxDeductibleBps: asPercentBps(item.taxDeductiblePercent ?? item.taxDeductibleBps) ?? 10_000,
+    expenseNature:
+      type === 'income' || type === 'grant' ? ('current' as const) : asNature(item.expenseNature),
+    vatTreatment: asTreatment(item.vatTreatment),
+    coefficientBps: asPercentBps(item.coefficientPercent ?? item.coefficientBps),
+    inServiceDate: asDate(item.inServiceDate),
+    notes: asString(item.notes)?.slice(0, 2000),
+  };
 
-  if (item.vatRatePercent == null && item.vatRateBps == null && type !== 'autonomo_fee') {
-    missingFields.push('vatRateBps');
-    warnings.push('No se leyó el IVA; se dejó en 0% para que lo confirmes.');
-  }
+  const rawLines = Array.isArray(item.lines)
+    ? item.lines.filter(
+        (row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object' && !Array.isArray(row),
+      )
+    : [];
+  const lineInputs = rawLines.length
+    ? rawLines
+    : [
+        {
+          concept: item.concept,
+          taxBaseEuros: item.taxBaseEuros ?? item.taxBaseCents,
+          vatRatePercent: item.vatRatePercent ?? item.vatRateBps,
+          lineTotalEuros: item.documentTotalEuros ?? item.totalEuros ?? item.totalCents,
+          irpfRatePercent: item.irpfRatePercent ?? item.irpfRateBps,
+          categoryKey: item.categoryKey,
+          expenseNature: item.expenseNature,
+          professionalUsePercent: item.professionalUsePercent ?? item.professionalUseBps,
+          taxDeductiblePercent: item.taxDeductiblePercent ?? item.taxDeductibleBps,
+          vatTreatment: item.vatTreatment,
+          coefficientPercent: item.coefficientPercent ?? item.coefficientBps,
+          inServiceDate: item.inServiceDate,
+          notes: item.notes,
+        },
+      ];
 
-  const vatCents = taxBaseCents == null ? undefined : computeVat(taxBaseCents, usedVat);
-  const irpfWithheldCents = taxBaseCents == null ? undefined : computeIrpfWithholding(taxBaseCents, irpfRateBps);
-  const totalCents =
-    taxBaseCents == null || vatCents == null || irpfWithheldCents == null
-      ? undefined
-      : computeTotal(taxBaseCents, vatCents, irpfWithheldCents);
+  const parsedLines = lineInputs.map((row) =>
+    toLine(row, type, fiscalDate, headerDefaults, warnings, missingFields),
+  );
+  const rateText = [summary, asString(item.notes), asString(item.concept)].filter(Boolean).join('\n');
+  const lines = reinterpretInclusivePrices(parsedLines, documentTotalCents, rateText);
+
+  const linesTotal = lines.reduce((sum, line) => sum + (line.totalCents ?? 0), 0);
+  const allLinesHaveTotal = lines.every((line) => line.totalCents != null);
   const totalMismatch =
-    totalCents != null && documentTotalCents != null && !amountsAgree(totalCents, documentTotalCents, 2);
+    allLinesHaveTotal &&
+    documentTotalCents != null &&
+    !amountsAgree(linesTotal, documentTotalCents, 2);
 
   if (totalMismatch && documentTotalCents != null) {
     warnings.push(
-      `El total del documento (${(documentTotalCents / 100).toFixed(2)} €) no cuadra con base + IVA − IRPF (${((totalCents ?? 0) / 100).toFixed(2)} €).`,
+      `El total del documento (${(documentTotalCents / 100).toFixed(2)} €) no cuadra con la suma de líneas (${(linesTotal / 100).toFixed(2)} €).`,
     );
   }
 
-  if (!asString(item.concept)) missingFields.push('concept');
-  if (taxBaseCents == null) missingFields.push('taxBaseCents');
   if (!invoiceDate) missingFields.push('invoiceDate');
   if (!fiscalDate) missingFields.push('fiscalDate');
-
-  const expenseNature = type === 'income' || type === 'grant' ? 'current' : asNature(item.expenseNature);
-  const coefficientBps = asPercentBps(item.coefficientPercent ?? item.coefficientBps);
-  if (expenseNature === 'fixed_asset' && (coefficientBps == null || coefficientBps <= 0)) {
-    missingFields.push('coefficientBps');
-    warnings.push('Parece un bien de inversión. Indica el coeficiente de amortización antes de aceptar.');
-  }
 
   const file = matchFile(asString(item.sourceFile), files);
   if (file?.truncated) {
@@ -361,16 +582,7 @@ function toProposal(
     kind === 'ticket'
       ? undefined
       : asString(item.partyNif)?.replace(/\s/g, '').toUpperCase().slice(0, 20);
-  const evidence = asString(item.evidence)?.slice(0, 400);
-  const fieldSources = asFieldSources(item.fieldSources);
-  const professionalUseBps =
-    kind === 'ticket'
-      ? 10_000
-      : (asPercentBps(item.professionalUsePercent ?? item.professionalUseBps) ?? 10_000);
-  const taxDeductibleBps =
-    kind === 'ticket'
-      ? 10_000
-      : (asPercentBps(item.taxDeductiblePercent ?? item.taxDeductibleBps) ?? 10_000);
+  const first = lines[0];
 
   return {
     id: randomUUID(),
@@ -384,44 +596,54 @@ function toProposal(
     invoiceNumber,
     partyName: asString(item.partyName)?.slice(0, 200),
     partyNif,
-    concept: asString(item.concept)?.slice(0, 500),
-    categoryKey: asString(item.categoryKey)?.slice(0, 80),
-    taxBaseCents,
-    vatRateBps: usedVat,
-    vatCents,
-    irpfRateBps,
-    irpfWithheldCents,
-    totalCents,
+    concept: first?.concept,
+    categoryKey: first?.categoryKey,
+    taxBaseCents: first?.taxBaseCents,
+    vatRateBps: first?.vatRateBps,
+    vatCents: first?.vatCents,
+    irpfRateBps: first?.irpfRateBps,
+    irpfWithheldCents: first?.irpfWithheldCents,
+    totalCents: allLinesHaveTotal ? linesTotal : first?.totalCents,
     documentTotalCents,
     totalMismatch,
-    professionalUseBps,
-    taxDeductibleBps,
+    professionalUseBps: first?.professionalUseBps,
+    taxDeductibleBps: first?.taxDeductibleBps,
     deductionOrigin: 'model',
-    expenseNature,
-    vatTreatment: asTreatment(item.vatTreatment),
-    coefficientBps,
-    inServiceDate: asDate(item.inServiceDate) ?? (expenseNature === 'fixed_asset' ? fiscalDate : undefined),
+    expenseNature: first?.expenseNature,
+    vatTreatment: first?.vatTreatment,
+    coefficientBps: first?.coefficientBps,
+    inServiceDate: first?.inServiceDate,
     notes: asString(item.notes)?.slice(0, 2000),
-    evidence,
-    fieldSources,
+    evidence: asString(item.evidence)?.slice(0, 400),
+    fieldSources: asFieldSources(item.fieldSources),
     confidence: asConfidence(item.confidence),
-    missingFields,
+    missingFields: [...new Set(missingFields)],
     warnings,
     fileId: file?.id,
+    lines,
     pagesTruncated: file?.truncated,
   };
 }
 
 export function constrainCategory(proposal: AssistantProposal, keys: Set<string>): AssistantProposal {
-  if (!proposal.categoryKey || keys.size === 0 || keys.has(proposal.categoryKey)) return proposal;
-  const dropped = proposal.categoryKey;
+  if (keys.size === 0) return proposal;
+  const warnings = [...(proposal.warnings ?? [])];
+  const lines = (proposal.lines ?? []).map((line) => {
+    if (!line.categoryKey || keys.has(line.categoryKey)) return line;
+    const dropped = line.categoryKey;
+    warnings.push(`La categoría «${dropped}» no está en tus categorías y se dejó vacía.`);
+    return { ...line, categoryKey: undefined };
+  });
+  let categoryKey = proposal.categoryKey;
+  if (categoryKey && !keys.has(categoryKey)) {
+    warnings.push(`La categoría «${categoryKey}» no está en tus categorías y se dejó vacía.`);
+    categoryKey = undefined;
+  }
   return {
     ...proposal,
-    categoryKey: undefined,
-    warnings: [
-      ...(proposal.warnings ?? []),
-      `La categoría «${dropped}» no está en tus categorías y se dejó vacía.`,
-    ],
+    categoryKey,
+    lines: lines.length ? lines : proposal.lines,
+    warnings: warnings.length ? [...new Set(warnings)] : proposal.warnings,
   };
 }
 

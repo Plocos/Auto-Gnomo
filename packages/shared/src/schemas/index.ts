@@ -84,6 +84,7 @@ export const movementCreateSchema = z.object({
   correctionReason: z.string().max(1000).optional(),
   assetId: z.string().optional(),
   documentId: z.string().optional(),
+  documentGroupId: z.string().optional(),
   accrualStartDate: dateOnlySchema.optional(),
   accrualEndDate: dateOnlySchema.optional(),
   /** Solo alta de inmovilizado: coef. para generar el activo + plan (no se persiste en el movimiento). */
@@ -194,6 +195,28 @@ export const assistantFieldSourceSchema = z.object({
   box: assistantFieldBoxSchema.optional(),
 });
 
+export const assistantProposalLineSchema = z.object({
+  id: z.string(),
+  concept: z.string().optional(),
+  categoryKey: z.string().optional(),
+  taxBaseCents: z.number().int().optional(),
+  vatRateBps: z.number().int().optional(),
+  vatCents: z.number().int().optional(),
+  irpfRateBps: z.number().int().optional(),
+  irpfWithheldCents: z.number().int().optional(),
+  totalCents: z.number().int().optional(),
+  professionalUseBps: z.number().int().optional(),
+  taxDeductibleBps: z.number().int().optional(),
+  deductionOrigin: z.enum(DeductionOrigins).optional(),
+  expenseNature: z.enum(ExpenseNatures).optional(),
+  vatTreatment: z.enum(VatTreatments).optional(),
+  coefficientBps: z.number().int().optional(),
+  inServiceDate: z.string().optional(),
+  notes: z.string().optional(),
+  fieldSources: z.array(assistantFieldSourceSchema).optional(),
+  movementId: z.string().optional(),
+});
+
 export const assistantProposalSchema = z.object({
   id: z.string(),
   status: z.enum(AssistantProposalStatuses),
@@ -206,6 +229,7 @@ export const assistantProposalSchema = z.object({
   invoiceNumber: z.string().optional(),
   partyName: z.string().optional(),
   partyNif: z.string().optional(),
+  /** Resumen / primera línea (compat UI antigua). */
   concept: z.string().optional(),
   categoryKey: z.string().optional(),
   taxBaseCents: z.number().int().optional(),
@@ -232,21 +256,15 @@ export const assistantProposalSchema = z.object({
   issues: z.array(assistantIssueSchema).optional(),
   fileId: z.string().optional(),
   movementId: z.string().optional(),
+  movementIds: z.array(z.string()).optional(),
+  documentGroupId: z.string().optional(),
+  lines: z.array(assistantProposalLineSchema).optional(),
   pagesTruncated: z.boolean().optional(),
 });
 
 const optionalDate = z.union([dateOnlySchema, z.literal('')]).optional();
 
-export const assistantAcceptSchema = z.object({
-  documentKind: z.enum(AssistantDocumentKinds),
-  type: z.enum(AssistantProposalTypes),
-  invoiceDate: dateOnlySchema,
-  fiscalDate: dateOnlySchema,
-  dueDate: optionalDate,
-  settlementDate: optionalDate,
-  invoiceNumber: z.string().max(100).optional(),
-  partyName: z.string().max(200).optional(),
-  partyNif: z.string().max(20).optional(),
+export const assistantAcceptLineSchema = z.object({
   concept: z.string().min(1).max(500),
   categoryKey: z.string().max(80).optional(),
   taxBaseCents: moneyCentsSchema,
@@ -259,6 +277,19 @@ export const assistantAcceptSchema = z.object({
   coefficientBps: rateBpsSchema.optional(),
   inServiceDate: optionalDate,
   notes: z.string().max(2000).optional(),
+});
+
+export const assistantAcceptSchema = z.object({
+  documentKind: z.enum(AssistantDocumentKinds),
+  type: z.enum(AssistantProposalTypes),
+  invoiceDate: dateOnlySchema,
+  fiscalDate: dateOnlySchema,
+  dueDate: optionalDate,
+  settlementDate: optionalDate,
+  invoiceNumber: z.string().max(100).optional(),
+  partyName: z.string().max(200).optional(),
+  partyNif: z.string().max(20).optional(),
+  lines: z.array(assistantAcceptLineSchema).min(1),
 });
 
 export const assistantFileSchema = z.object({

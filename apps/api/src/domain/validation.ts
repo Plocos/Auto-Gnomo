@@ -53,6 +53,7 @@ export interface NormalizedMovement {
   correctionReason?: string;
   assetId?: string;
   documentId?: string;
+  documentGroupId?: string;
   accrualStartDate?: string;
   accrualEndDate?: string;
   fiscalYear: number;
@@ -213,6 +214,7 @@ export function normalizeMovement(input: MovementCreateInput): {
     correctionReason: input.correctionReason,
     assetId: input.assetId,
     documentId: input.documentId,
+    documentGroupId: input.documentGroupId,
     accrualStartDate: input.accrualStartDate,
     accrualEndDate: input.accrualEndDate,
     fiscalYear,

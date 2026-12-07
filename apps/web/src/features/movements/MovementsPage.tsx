@@ -43,6 +43,8 @@ type Movement = {
   vatTreatment?: string;
   notes?: string;
   assetId?: string;
+  documentId?: string;
+  documentGroupId?: string;
   source?: string;
 };
 
@@ -251,6 +253,16 @@ export function MovementsPage({ forcedType }: { forcedType?: string }) {
     setShowForm(true);
   }, []);
 
+  const rawItems = list.data?.items ?? EMPTY_ITEMS;
+  const groupCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const m of rawItems) {
+      if (!m.documentGroupId) continue;
+      map.set(m.documentGroupId, (map.get(m.documentGroupId) ?? 0) + 1);
+    }
+    return map;
+  }, [rawItems]);
+
   const columns = useMemo<ColumnDef<Movement>[]>(
     () => [
       {
@@ -320,7 +332,23 @@ export function MovementsPage({ forcedType }: { forcedType?: string }) {
         accessorKey: 'concept',
         id: 'concept',
         header: () => <ColumnHeader label="Concepto" tip="Descripción del movimiento" />,
-        cell: ({ getValue }) => <ClipCell text={getValue<string>() ?? ''} />,
+        cell: ({ row, getValue }) => {
+          const groupId = row.original.documentGroupId;
+          const count = groupId ? groupCounts.get(groupId) ?? 0 : 0;
+          return (
+            <span className="flex min-w-0 items-center gap-1">
+              {count > 1 && (
+                <span
+                  className="shrink-0 text-[10px] text-surface-accent"
+                  title={`${count} artículos del mismo documento`}
+                >
+                  ·{count}
+                </span>
+              )}
+              <ClipCell text={getValue<string>() ?? ''} />
+            </span>
+          );
+        },
         size: 220,
       },
       {
@@ -411,10 +439,22 @@ export function MovementsPage({ forcedType }: { forcedType?: string }) {
         size: 80,
       },
     ],
-    [openEdit],
+    [openEdit, groupCounts],
   );
 
-  const data = list.data?.items ?? EMPTY_ITEMS;
+  const data = useMemo(() => {
+    if (!rawItems.length) return rawItems;
+    return [...rawItems].sort((a, b) => {
+      const ga = a.documentGroupId ?? '';
+      const gb = b.documentGroupId ?? '';
+      if (ga && gb && ga === gb) return a.concept.localeCompare(b.concept, 'es');
+      if (ga && gb && ga !== gb) return ga.localeCompare(gb);
+      if (ga && !gb) return -1;
+      if (!ga && gb) return 1;
+      return 0;
+    });
+  }, [rawItems]);
+
   const table = useReactTable({
     data,
     columns,

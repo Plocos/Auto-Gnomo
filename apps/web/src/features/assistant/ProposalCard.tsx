@@ -36,7 +36,6 @@ function OriginPagePreview({
   box?: [number, number, number, number];
   label: string;
 }) {
-  const scrollRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const highlightRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
@@ -83,7 +82,7 @@ function OriginPagePreview({
   }, [box, size]);
 
   return (
-    <div ref={scrollRef} className="relative min-h-48 flex-1 overflow-auto border border-surface-border bg-surface">
+    <div className="relative min-h-48 flex-1 overflow-auto border border-surface-border bg-surface">
       <div className="relative mx-auto w-fit max-w-full p-2">
         <img
           ref={imgRef}
@@ -132,7 +131,7 @@ const ZOOM_STEP = 0.15;
 
 type Category = { key: string; name: string; type: string };
 
-type FormState = {
+type HeaderState = {
   documentKind: 'invoice' | 'ticket';
   type: AssistantProposalType;
   invoiceDate: string;
@@ -142,6 +141,10 @@ type FormState = {
   invoiceNumber: string;
   partyName: string;
   partyNif: string;
+};
+
+type LineState = {
+  key: string;
   concept: string;
   categoryKey: string;
   taxBase: string;
@@ -167,8 +170,40 @@ function percentInput(bps?: number): string {
   return Number.isInteger(value) ? String(value) : String(value).replace('.', ',');
 }
 
-function fromProposal(proposal: AssistantProposal): FormState {
+function moneyLabel(cents: number): string {
+  return `${(cents / 100).toFixed(2).replace('.', ',')} €`;
+}
+
+function readPercent(raw: string): number {
+  const n = Number(raw.replace('%', '').replace(',', '.').trim());
+  if (!Number.isFinite(n)) return 0;
+  return percentToBps(n);
+}
+
+function newLineKey(): string {
+  return `line-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function emptyLine(): LineState {
   return {
+    key: newLineKey(),
+    concept: '',
+    categoryKey: '',
+    taxBase: '',
+    vatRate: '21',
+    irpfRate: '0',
+    professionalUse: '100',
+    taxDeductible: '100',
+    expenseNature: 'current',
+    vatTreatment: '',
+    coefficient: '',
+    inServiceDate: '',
+    notes: '',
+  };
+}
+
+function fromProposal(proposal: AssistantProposal): { header: HeaderState; lines: LineState[] } {
+  const header: HeaderState = {
     documentKind: proposal.documentKind,
     type: proposal.type,
     invoiceDate: proposal.invoiceDate ?? '',
@@ -178,25 +213,41 @@ function fromProposal(proposal: AssistantProposal): FormState {
     invoiceNumber: proposal.invoiceNumber ?? '',
     partyName: proposal.partyName ?? '',
     partyNif: proposal.partyNif ?? '',
-    concept: proposal.concept ?? '',
-    categoryKey: proposal.categoryKey ?? '',
-    taxBase: moneyInput(proposal.taxBaseCents),
-    vatRate: percentInput(proposal.vatRateBps),
-    irpfRate: percentInput(proposal.irpfRateBps ?? 0),
-    professionalUse: percentInput(proposal.professionalUseBps ?? 10_000),
-    taxDeductible: percentInput(proposal.taxDeductibleBps ?? 10_000),
-    expenseNature: proposal.expenseNature ?? 'current',
-    vatTreatment: proposal.vatTreatment ?? '',
-    coefficient: percentInput(proposal.coefficientBps),
-    inServiceDate: proposal.inServiceDate ?? '',
-    notes: proposal.notes ?? '',
   };
-}
-
-function readPercent(raw: string): number {
-  const n = Number(raw.replace('%', '').replace(',', '.').trim());
-  if (!Number.isFinite(n)) return 0;
-  return percentToBps(n);
+  const sourceLines = proposal.lines?.length
+    ? proposal.lines
+    : [
+        {
+          concept: proposal.concept,
+          categoryKey: proposal.categoryKey,
+          taxBaseCents: proposal.taxBaseCents,
+          vatRateBps: proposal.vatRateBps,
+          irpfRateBps: proposal.irpfRateBps,
+          professionalUseBps: proposal.professionalUseBps,
+          taxDeductibleBps: proposal.taxDeductibleBps,
+          expenseNature: proposal.expenseNature,
+          vatTreatment: proposal.vatTreatment,
+          coefficientBps: proposal.coefficientBps,
+          inServiceDate: proposal.inServiceDate,
+          notes: proposal.notes,
+        },
+      ];
+  const lines = sourceLines.map((line) => ({
+    key: ('id' in line && typeof line.id === 'string' ? line.id : newLineKey()),
+    concept: line.concept ?? '',
+    categoryKey: line.categoryKey ?? '',
+    taxBase: moneyInput(line.taxBaseCents),
+    vatRate: percentInput(line.vatRateBps),
+    irpfRate: percentInput(line.irpfRateBps ?? 0),
+    professionalUse: percentInput(line.professionalUseBps ?? 10_000),
+    taxDeductible: percentInput(line.taxDeductibleBps ?? 10_000),
+    expenseNature: line.expenseNature ?? 'current',
+    vatTreatment: line.vatTreatment ?? '',
+    coefficient: percentInput(line.coefficientBps),
+    inServiceDate: line.inServiceDate ?? '',
+    notes: line.notes ?? '',
+  }));
+  return { header, lines: lines.length ? lines : [emptyLine()] };
 }
 
 const fieldClass = 'mt-0.5 w-full border border-surface-border bg-surface-field px-2 py-1 text-ui';
@@ -209,6 +260,20 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
       {children}
     </label>
   );
+}
+
+function lineComputed(line: LineState) {
+  try {
+    if (!line.taxBase.trim()) return null;
+    const base = parseEurosToCents(line.taxBase);
+    const vatRate = readPercent(line.vatRate);
+    const irpfRate = readPercent(line.irpfRate);
+    const vat = computeVat(base, vatRate);
+    const irpf = computeIrpfWithholding(base, irpfRate);
+    return { base, vatRate, irpfRate, vat, irpf, total: computeTotal(base, vat, irpf) };
+  } catch {
+    return null;
+  }
 }
 
 export function ProposalCard({
@@ -230,7 +295,9 @@ export function ProposalCard({
   onDiscard: () => Promise<void>;
   onRetry: (note: string) => Promise<void>;
 }) {
-  const [form, setForm] = useState<FormState>(() => fromProposal(proposal));
+  const initial = fromProposal(proposal);
+  const [header, setHeader] = useState<HeaderState>(() => initial.header);
+  const [lines, setLines] = useState<LineState[]>(() => initial.lines);
   const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -241,7 +308,7 @@ export function ProposalCard({
   const imageRef = useRef<HTMLImageElement>(null);
   const pdfPreview = Boolean(previewUrl && previewMime === 'application/pdf');
   const imagePreview = Boolean(previewUrl && previewMime?.startsWith('image/'));
-  const isTicket = form.documentKind === 'ticket';
+  const isTicket = header.documentKind === 'ticket';
   const fieldSources = proposal.fieldSources ?? [];
   const canShowOrigin = Boolean(previewUrl && fieldSources.length > 0);
   const activeSource = fieldSources[originIndex] ?? fieldSources[0];
@@ -259,7 +326,9 @@ export function ProposalCard({
   };
 
   useEffect(() => {
-    setForm(fromProposal(proposal));
+    const next = fromProposal(proposal);
+    setHeader(next.header);
+    setLines(next.lines);
     setError(null);
     closePreview();
     closeOrigin();
@@ -296,71 +365,81 @@ export function ProposalCard({
     return () => window.removeEventListener('wheel', onWheel);
   }, [previewOpen, imagePreview]);
 
-  const computed = useMemo(() => {
-    try {
-      if (!form.taxBase.trim()) return null;
-      const base = parseEurosToCents(form.taxBase);
-      const vatRate = readPercent(form.vatRate);
-      const irpfRate = readPercent(form.irpfRate);
-      const vat = computeVat(base, vatRate);
-      const irpf = computeIrpfWithholding(base, irpfRate);
-      return { base, vatRate, irpfRate, vat, irpf, total: computeTotal(base, vat, irpf) };
-    } catch {
-      return null;
-    }
-  }, [form.taxBase, form.vatRate, form.irpfRate]);
-
-  const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
-    setForm((current) => ({ ...current, [key]: value }));
+  const setHeaderField = <K extends keyof HeaderState>(key: K, value: HeaderState[K]) => {
+    setHeader((current) => ({ ...current, [key]: value }));
   };
 
-  const setDocumentKind = (value: FormState['documentKind']) => {
-    setForm((current) => ({
+  const setDocumentKind = (value: HeaderState['documentKind']) => {
+    setHeader((current) => ({
       ...current,
       documentKind: value,
       partyNif: value === 'ticket' ? '' : current.partyNif,
     }));
   };
 
+  const patchLine = (key: string, patch: Partial<LineState>) => {
+    setLines((current) => current.map((line) => (line.key === key ? { ...line, ...patch } : line)));
+  };
+
+  const computedLines = useMemo(
+    () => lines.map((line) => ({ key: line.key, computed: lineComputed(line) })),
+    [lines],
+  );
+
+  const linesSum = computedLines.reduce((sum, item) => sum + (item.computed?.total ?? 0), 0);
+  const allLinesOk = computedLines.every((item) => item.computed);
+  const documentTotal = proposal.documentTotalCents;
+  const sumMismatch =
+    allLinesOk && documentTotal != null && Math.abs(linesSum - documentTotal) > 2;
+
   const blockers: string[] = [];
-  if (!form.concept.trim()) blockers.push('concepto');
-  if (!form.invoiceDate) blockers.push('fecha');
-  if (!form.fiscalDate) blockers.push('fecha fiscal');
-  if (!computed) blockers.push('base imponible');
-  if (form.expenseNature === 'fixed_asset' && readPercent(form.coefficient) <= 0) {
-    blockers.push('coeficiente de amortización');
+  if (!header.invoiceDate) blockers.push('fecha');
+  if (!header.fiscalDate) blockers.push('fecha fiscal');
+  for (const [index, line] of lines.entries()) {
+    if (!line.concept.trim()) blockers.push(`concepto (línea ${index + 1})`);
+    if (!computedLines[index]?.computed) blockers.push(`base (línea ${index + 1})`);
+    if (line.expenseNature === 'fixed_asset' && readPercent(line.coefficient) <= 0) {
+      blockers.push(`coeficiente (línea ${index + 1})`);
+    }
   }
 
   const accept = async () => {
-    if (!computed || blockers.length) return;
+    if (!allLinesOk || blockers.length) return;
     setError(null);
-    const vatTreatment =
-      computed.vatRate === 0 && form.vatTreatment && (VatTreatments as readonly string[]).includes(form.vatTreatment)
-        ? form.vatTreatment
-        : undefined;
     try {
       await onAccept({
-        documentKind: form.documentKind,
-        type: form.type,
-        invoiceDate: form.invoiceDate,
-        fiscalDate: form.fiscalDate,
-        dueDate: form.dueDate,
-        settlementDate: form.settlementDate,
-        invoiceNumber: form.invoiceNumber,
-        partyName: form.partyName,
-        partyNif: isTicket ? '' : form.partyNif,
-        concept: form.concept.trim(),
-        categoryKey: form.categoryKey,
-        taxBaseCents: computed.base,
-        vatRateBps: computed.vatRate,
-        irpfRateBps: computed.irpfRate,
-        professionalUseBps: isTicket ? 10_000 : readPercent(form.professionalUse),
-        taxDeductibleBps: isTicket ? 10_000 : readPercent(form.taxDeductible),
-        expenseNature: form.expenseNature,
-        vatTreatment,
-        coefficientBps: form.expenseNature === 'fixed_asset' ? readPercent(form.coefficient) : undefined,
-        inServiceDate: form.inServiceDate,
-        notes: form.notes,
+        documentKind: header.documentKind,
+        type: header.type,
+        invoiceDate: header.invoiceDate,
+        fiscalDate: header.fiscalDate,
+        dueDate: header.dueDate,
+        settlementDate: header.settlementDate,
+        invoiceNumber: header.invoiceNumber,
+        partyName: header.partyName,
+        partyNif: isTicket ? '' : header.partyNif,
+        lines: lines.map((line, index) => {
+          const computed = computedLines[index]!.computed!;
+          const vatTreatment =
+            computed.vatRate === 0 &&
+            line.vatTreatment &&
+            (VatTreatments as readonly string[]).includes(line.vatTreatment)
+              ? line.vatTreatment
+              : undefined;
+          return {
+            concept: line.concept.trim(),
+            categoryKey: line.categoryKey,
+            taxBaseCents: computed.base,
+            vatRateBps: computed.vatRate,
+            irpfRateBps: computed.irpfRate,
+            professionalUseBps: isTicket ? readPercent(line.professionalUse) : readPercent(line.professionalUse),
+            taxDeductibleBps: readPercent(line.taxDeductible),
+            expenseNature: line.expenseNature,
+            vatTreatment,
+            coefficientBps: line.expenseNature === 'fixed_asset' ? readPercent(line.coefficient) : undefined,
+            inServiceDate: line.inServiceDate,
+            notes: line.notes,
+          };
+        }),
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo guardar.');
@@ -371,6 +450,9 @@ export function ProposalCard({
     <article className="border border-surface-border bg-surface-panel p-3">
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <h3 className="text-[13px] font-semibold text-surface-ink">Movimiento propuesto</h3>
+        <span className="text-[11px] text-surface-muted">
+          {lines.length} {lines.length === 1 ? 'artículo' : 'artículos'}
+        </span>
       </div>
       <div className={previewUrl ? 'grid gap-3 lg:grid-cols-[220px_1fr]' : 'grid gap-3'}>
         {previewUrl && (imagePreview || pdfPreview) && (
@@ -395,139 +477,175 @@ export function ProposalCard({
           <Field label="Documento">
             <select
               className={fieldClass}
-              value={form.documentKind}
-              onChange={(e) => setDocumentKind(e.target.value as FormState['documentKind'])}
+              value={header.documentKind}
+              onChange={(e) => setDocumentKind(e.target.value as HeaderState['documentKind'])}
             >
               <option value="invoice">Factura</option>
               <option value="ticket">Ticket o gasto sin factura</option>
             </select>
           </Field>
           <Field label="Tipo">
-            <select className={fieldClass} value={form.type} onChange={(e) => set('type', e.target.value as AssistantProposalType)}>
+            <select
+              className={fieldClass}
+              value={header.type}
+              onChange={(e) => setHeaderField('type', e.target.value as AssistantProposalType)}
+            >
               {TYPES.map((item) => (
                 <option key={item.value} value={item.value}>{item.label}</option>
               ))}
             </select>
           </Field>
           <Field label="Fecha de factura">
-            <input type="date" className={fieldClass} value={form.invoiceDate} onChange={(e) => set('invoiceDate', e.target.value)} />
+            <input type="date" className={fieldClass} value={header.invoiceDate} onChange={(e) => setHeaderField('invoiceDate', e.target.value)} />
           </Field>
           <Field label="Fecha fiscal">
-            <input type="date" className={fieldClass} value={form.fiscalDate} onChange={(e) => set('fiscalDate', e.target.value)} />
+            <input type="date" className={fieldClass} value={header.fiscalDate} onChange={(e) => setHeaderField('fiscalDate', e.target.value)} />
           </Field>
           <Field label="Vencimiento">
-            <input type="date" className={fieldClass} value={form.dueDate} onChange={(e) => set('dueDate', e.target.value)} />
+            <input type="date" className={fieldClass} value={header.dueDate} onChange={(e) => setHeaderField('dueDate', e.target.value)} />
           </Field>
           <Field label="Cobro o pago">
-            <input type="date" className={fieldClass} value={form.settlementDate} onChange={(e) => set('settlementDate', e.target.value)} />
+            <input type="date" className={fieldClass} value={header.settlementDate} onChange={(e) => setHeaderField('settlementDate', e.target.value)} />
           </Field>
           <Field label="Número">
-            <input className={fieldClass} value={form.invoiceNumber} onChange={(e) => set('invoiceNumber', e.target.value)} />
+            <input className={fieldClass} value={header.invoiceNumber} onChange={(e) => setHeaderField('invoiceNumber', e.target.value)} />
           </Field>
           <Field label="Tercero">
-            <input className={fieldClass} value={form.partyName} onChange={(e) => set('partyName', e.target.value)} />
+            <input className={fieldClass} value={header.partyName} onChange={(e) => setHeaderField('partyName', e.target.value)} />
           </Field>
           {!isTicket && (
             <Field label="NIF">
-              <input className={fieldClass} value={form.partyNif} onChange={(e) => set('partyNif', e.target.value)} />
+              <input className={fieldClass} value={header.partyNif} onChange={(e) => setHeaderField('partyNif', e.target.value)} />
             </Field>
           )}
-          <Field label="Concepto">
-            <input className={fieldClass} value={form.concept} onChange={(e) => set('concept', e.target.value)} />
-          </Field>
-          <Field label="Categoría">
-            <input className={fieldClass} list={`assistant-categories-${proposal.id}`} value={form.categoryKey} onChange={(e) => set('categoryKey', e.target.value)} />
-          </Field>
-          <Field label="Naturaleza">
-            <select className={fieldClass} value={form.expenseNature} onChange={(e) => set('expenseNature', e.target.value as ExpenseNature)}>
-              <option value="current">Corriente</option>
-              <option value="fixed_asset">Inmovilizado</option>
-            </select>
-          </Field>
-          <Field label="Base (€)">
-            <input className={fieldClass} inputMode="decimal" value={form.taxBase} onChange={(e) => set('taxBase', e.target.value)} />
-          </Field>
-          <div className="block text-[11px] text-surface-muted">
-            IVA
-            <div className="mt-0.5 grid grid-cols-2 gap-1">
-              <label className="block">
-                <span className="sr-only">IVA %</span>
-                <input
-                  className={fieldClass}
-                  inputMode="decimal"
-                  value={form.vatRate}
-                  onChange={(e) => set('vatRate', e.target.value)}
-                  aria-label="IVA %"
-                  placeholder="%"
-                />
-              </label>
-              <label className="block">
-                <span className="sr-only">IVA €</span>
-                <input
-                  className={readonlyFieldClass}
-                  readOnly
-                  tabIndex={-1}
-                  value={computed ? moneyInput(computed.vat) : ''}
-                  aria-label="IVA en euros"
-                  placeholder="€"
-                />
-              </label>
-            </div>
-          </div>
-          <Field label="IRPF %">
-            <input className={fieldClass} inputMode="decimal" value={form.irpfRate} onChange={(e) => set('irpfRate', e.target.value)} />
-          </Field>
-          <Field label="Total (€)">
-            <input
-              className={readonlyFieldClass}
-              readOnly
-              tabIndex={-1}
-              value={computed ? moneyInput(computed.total) : ''}
-              aria-label="Total en euros"
-            />
-          </Field>
-          {!isTicket && (
-            <>
-              <Field label="Uso profesional %">
-                <input className={fieldClass} inputMode="decimal" value={form.professionalUse} onChange={(e) => set('professionalUse', e.target.value)} />
-              </Field>
-              <Field label="Deducible %">
-                <input className={fieldClass} inputMode="decimal" value={form.taxDeductible} onChange={(e) => set('taxDeductible', e.target.value)} />
-              </Field>
-            </>
-          )}
-          {computed?.vatRate === 0 && (
-            <Field label="Motivo de IVA 0%">
-              <select className={fieldClass} value={form.vatTreatment} onChange={(e) => set('vatTreatment', e.target.value)}>
-                {VAT_REASONS.map((item) => (
-                  <option key={item.value} value={item.value}>{item.label}</option>
-                ))}
-              </select>
-            </Field>
-          )}
-          {form.expenseNature === 'fixed_asset' && (
-            <>
-              <Field label="Coeficiente de amortización %">
-                <input className={fieldClass} inputMode="decimal" value={form.coefficient} onChange={(e) => set('coefficient', e.target.value)} />
-              </Field>
-              <Field label="Puesta en marcha">
-                <input type="date" className={fieldClass} value={form.inServiceDate} onChange={(e) => set('inServiceDate', e.target.value)} />
-              </Field>
-            </>
-          )}
-          <Field label="Notas">
-            <input className={fieldClass} value={form.notes} onChange={(e) => set('notes', e.target.value)} />
-          </Field>
         </div>
       </div>
+
+      <div className="mt-3 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="text-[12px] font-semibold text-surface-ink">Artículos</h4>
+          <Button variant="default" disabled={busy} onClick={() => setLines((current) => [...current, emptyLine()])}>
+            Añadir línea
+          </Button>
+        </div>
+        {lines.map((line, index) => {
+          const computed = computedLines[index]?.computed;
+          return (
+            <div key={line.key} className="border border-surface-border bg-surface p-2">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <p className="text-[11px] font-medium text-surface-ink">Línea {index + 1}</p>
+                {lines.length > 1 && (
+                  <Button
+                    variant="default"
+                    disabled={busy}
+                    onClick={() => setLines((current) => current.filter((item) => item.key !== line.key))}
+                  >
+                    Quitar
+                  </Button>
+                )}
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <Field label="Concepto">
+                  <input className={fieldClass} value={line.concept} onChange={(e) => patchLine(line.key, { concept: e.target.value })} />
+                </Field>
+                <Field label="Categoría">
+                  <input
+                    className={fieldClass}
+                    list={`assistant-categories-${proposal.id}`}
+                    value={line.categoryKey}
+                    onChange={(e) => patchLine(line.key, { categoryKey: e.target.value })}
+                  />
+                </Field>
+                <Field label="Base (€)">
+                  <input className={fieldClass} value={line.taxBase} onChange={(e) => patchLine(line.key, { taxBase: e.target.value })} />
+                </Field>
+                <Field label="IVA %">
+                  <input className={fieldClass} value={line.vatRate} onChange={(e) => patchLine(line.key, { vatRate: e.target.value })} />
+                </Field>
+                <Field label="IVA €">
+                  <input className={readonlyFieldClass} readOnly value={computed ? moneyLabel(computed.vat) : ''} />
+                </Field>
+                <Field label="IRPF %">
+                  <input className={fieldClass} value={line.irpfRate} onChange={(e) => patchLine(line.key, { irpfRate: e.target.value })} />
+                </Field>
+                <Field label="Total €">
+                  <input className={readonlyFieldClass} readOnly value={computed ? moneyLabel(computed.total) : ''} />
+                </Field>
+                <Field label="Naturaleza">
+                  <select
+                    className={fieldClass}
+                    value={line.expenseNature}
+                    onChange={(e) => patchLine(line.key, { expenseNature: e.target.value as ExpenseNature })}
+                  >
+                    <option value="current">Corriente</option>
+                    <option value="fixed_asset">Inmovilizado</option>
+                  </select>
+                </Field>
+                {!isTicket && (
+                  <>
+                    <Field label="Uso profesional %">
+                      <input className={fieldClass} value={line.professionalUse} onChange={(e) => patchLine(line.key, { professionalUse: e.target.value })} />
+                    </Field>
+                    <Field label="Deducible %">
+                      <input className={fieldClass} value={line.taxDeductible} onChange={(e) => patchLine(line.key, { taxDeductible: e.target.value })} />
+                    </Field>
+                  </>
+                )}
+                {isTicket && (
+                  <Field label="Deducible %">
+                    <input className={fieldClass} value={line.taxDeductible} onChange={(e) => patchLine(line.key, { taxDeductible: e.target.value })} />
+                  </Field>
+                )}
+                {computed?.vatRate === 0 && (
+                  <Field label="Motivo IVA 0%">
+                    <select className={fieldClass} value={line.vatTreatment} onChange={(e) => patchLine(line.key, { vatTreatment: e.target.value })}>
+                      {VAT_REASONS.map((item) => (
+                        <option key={item.value || 'empty'} value={item.value}>{item.label}</option>
+                      ))}
+                    </select>
+                  </Field>
+                )}
+                {line.expenseNature === 'fixed_asset' && (
+                  <>
+                    <Field label="Coeficiente %">
+                      <input className={fieldClass} value={line.coefficient} onChange={(e) => patchLine(line.key, { coefficient: e.target.value })} />
+                    </Field>
+                    <Field label="Puesta en marcha">
+                      <input type="date" className={fieldClass} value={line.inServiceDate} onChange={(e) => patchLine(line.key, { inServiceDate: e.target.value })} />
+                    </Field>
+                  </>
+                )}
+                <Field label="Notas">
+                  <input className={fieldClass} value={line.notes} onChange={(e) => patchLine(line.key, { notes: e.target.value })} />
+                </Field>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
       <datalist id={`assistant-categories-${proposal.id}`}>
         {categories.map((category) => (
           <option key={category.key} value={category.key}>{category.name}</option>
         ))}
       </datalist>
-      {!computed && (
-        <p className="mt-2 text-[12px] text-surface-muted">Falta una base válida.</p>
-      )}
+
+      <div className="mt-2 space-y-1 text-[12px]">
+        {allLinesOk && (
+          <p className="text-surface-muted">
+            Suma de líneas: <span className="font-medium text-surface-ink">{moneyLabel(linesSum)}</span>
+            {documentTotal != null && (
+              <> · Total documento: <span className="font-medium text-surface-ink">{moneyLabel(documentTotal)}</span></>
+            )}
+          </p>
+        )}
+        {sumMismatch && (
+          <p className="text-surface-warn" role="status">
+            La suma de líneas no cuadra con el total del documento.
+          </p>
+        )}
+      </div>
+
       {(proposal.warnings ?? []).length > 0 && (
         <ul className="mt-1 list-disc pl-4 text-[12px] text-surface-warn">
           {proposal.warnings?.map((warning) => (
@@ -539,6 +657,7 @@ export function ProposalCard({
         <p className="mt-1 text-[12px] text-surface-muted">Antes de aceptar: {blockers.join(', ')}.</p>
       )}
       {error && <p className="mt-1 text-[12px] text-surface-danger" role="alert">{error}</p>}
+
       <div className="mt-2 flex flex-wrap items-end gap-2">
         <Button variant="primary" disabled={busy || blockers.length > 0} onClick={() => void accept()}>
           Aceptar
@@ -570,6 +689,7 @@ export function ProposalCard({
           Volver a reconocer
         </Button>
       </div>
+
       {previewOpen && previewUrl && (
         <div
           className="fixed inset-0 z-50 flex flex-col bg-black"
@@ -578,10 +698,7 @@ export function ProposalCard({
           aria-label="Documento a pantalla completa"
           onClick={closePreview}
         >
-          <div
-            className="flex items-center justify-between gap-2 px-3 py-2 text-white"
-            onClick={(event) => event.stopPropagation()}
-          >
+          <div className="flex items-center justify-between gap-2 px-3 py-2 text-white" onClick={(event) => event.stopPropagation()}>
             <p className="text-[13px]">Documento</p>
             <Button onClick={closePreview}>Cerrar</Button>
           </div>
@@ -601,6 +718,7 @@ export function ProposalCard({
           </div>
         </div>
       )}
+
       {originOpen && canShowOrigin && activeSource && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
@@ -626,9 +744,7 @@ export function ProposalCard({
                       <button
                         type="button"
                         className={`block w-full px-3 py-2 text-left text-[12px] ${
-                          selected
-                            ? 'bg-surface-accent-soft text-surface-ink'
-                            : 'text-surface-muted hover:bg-surface'
+                          selected ? 'bg-surface-accent-soft text-surface-ink' : 'text-surface-muted hover:bg-surface'
                         }`}
                         onClick={() => setOriginIndex(index)}
                         aria-current={selected ? 'true' : undefined}
@@ -661,7 +777,7 @@ export function ProposalCard({
                 )}
                 {!activeSource.box && (
                   <p className="text-[11px] text-surface-muted">
-                    El modelo no marcó la zona exacta; se muestra la página completa. Vuelve a reconocer para intentarlo de nuevo.
+                    El modelo no marcó la zona exacta; se muestra la página completa.
                   </p>
                 )}
               </div>

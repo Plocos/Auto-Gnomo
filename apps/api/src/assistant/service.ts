@@ -27,9 +27,10 @@ import { buildChatContext } from './chat.js';
 import { MAX_IMAGES } from './catalog.js';
 import { loadPromptContext } from './context.js';
 import { applyPartyHistory } from './history.js';
-import { constrainCategory, extractJsonObject, normalizeModelOutput } from './parse.js';
+import { constrainCategory, extractJsonObject, normalizeModelOutput, proposalNeedsLineSplit } from './parse.js';
+import { buildFilingPath } from './filing.js';
 import { prepareDocument, prepareDocumentPage, sniffMime } from './preprocess.js';
-import { asksForMovement, asksToSave, contextBlock, movementTurnPrompt, repairPrompt, systemPrompt, textTurnPrompt } from './prompt.js';
+import { asksForMovement, asksToSave, contextBlock, movementTurnPrompt, repairPrompt, splitLinesPrompt, systemPrompt, textTurnPrompt } from './prompt.js';
 import { proposalToMovementInput, reviewProposal } from './review.js';
 import { chatText, chatVision, clearReadStep, reportReadStep } from './runtime.js';
 
@@ -755,6 +756,28 @@ async function recognizeInner(
     }
   }
 
+  if (images.length && normalized.proposals.some((proposal) => proposalNeedsLineSplit(proposal, normalized.summary))) {
+    try {
+      reportReadStep(4, 'Separando los artículos');
+      const again = await chatVision(systemPrompt(), splitLinesPrompt(modelText), images);
+      const retry = normalizeModelOutput(extractJsonObject(again), {
+        files: prepared.map((doc) => ({
+          id: doc.file.id,
+          filename: doc.file.filename,
+          truncated: doc.file.truncated,
+        })),
+        temporalCriterion: ctx.temporalCriterion,
+      });
+      const before = normalized.proposals.reduce((sum, proposal) => sum + (proposal.lines?.length ?? 0), 0);
+      const after = retry.proposals.reduce((sum, proposal) => sum + (proposal.lines?.length ?? 0), 0);
+      if (retry.proposals.length && after > before) {
+        normalized = retry;
+      }
+    } catch {
+      // Se queda la primera lectura si el segundo pase no devuelve JSON.
+    }
+  }
+
   const quarter = workingQuarter(db);
   const proposals = normalized.proposals.map((proposal) =>
     reviewProposal(db, applyPartyHistory(constrainCategory(proposal, ctx.categoryKeys), ctx.history), quarter),
@@ -789,30 +812,36 @@ function blank(value: string | undefined): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
-function acceptToMovement(body: AssistantAcceptInput, documentId?: string): MovementCreateInput {
-  const vatTreatment = body.vatTreatment || undefined;
+function acceptLineToMovement(
+  header: AssistantAcceptInput,
+  line: AssistantAcceptInput['lines'][number],
+  documentId: string | undefined,
+  documentGroupId: string,
+): MovementCreateInput {
+  const vatTreatment = line.vatTreatment || undefined;
   return {
-    type: body.type,
-    invoiceDate: body.invoiceDate,
-    fiscalDate: body.fiscalDate,
-    dueDate: blank(body.dueDate),
-    settlementDate: blank(body.settlementDate),
-    invoiceNumber: blank(body.invoiceNumber),
-    partyName: blank(body.partyName),
-    partyNif: blank(body.partyNif),
-    concept: body.concept.trim(),
-    categoryKey: blank(body.categoryKey),
-    taxBaseCents: body.taxBaseCents,
-    vatRateBps: body.vatRateBps,
-    irpfRateBps: body.irpfRateBps ?? 0,
-    professionalUseBps: body.professionalUseBps ?? 10_000,
-    taxDeductibleBps: body.taxDeductibleBps ?? 10_000,
-    expenseNature: body.expenseNature ?? 'current',
+    type: header.type,
+    invoiceDate: header.invoiceDate,
+    fiscalDate: header.fiscalDate,
+    dueDate: blank(header.dueDate),
+    settlementDate: blank(header.settlementDate),
+    invoiceNumber: blank(header.invoiceNumber),
+    partyName: blank(header.partyName),
+    partyNif: blank(header.partyNif),
+    concept: line.concept.trim(),
+    categoryKey: blank(line.categoryKey),
+    taxBaseCents: line.taxBaseCents,
+    vatRateBps: line.vatRateBps,
+    irpfRateBps: line.irpfRateBps ?? 0,
+    professionalUseBps: line.professionalUseBps ?? 10_000,
+    taxDeductibleBps: line.taxDeductibleBps ?? 10_000,
+    expenseNature: line.expenseNature ?? 'current',
     vatTreatment,
-    coefficientBps: body.coefficientBps,
-    inServiceDate: blank(body.inServiceDate),
-    notes: blank(body.notes),
+    coefficientBps: line.coefficientBps,
+    inServiceDate: blank(line.inServiceDate),
+    notes: blank(line.notes),
     documentId,
+    documentGroupId,
     status: 'confirmed',
     source: 'assistant',
   };
@@ -821,19 +850,30 @@ function acceptToMovement(body: AssistantAcceptInput, documentId?: string): Move
 async function attachDocument(
   db: AppDb,
   file: AssistantFile | undefined,
-  movementId: string,
-): Promise<string | undefined> {
+  opts: {
+    movementId: string;
+    type: string;
+    fiscalDate: string;
+    partyName?: string;
+  },
+): Promise<{ documentId: string; relativePath: string } | undefined> {
   if (!file) return undefined;
   const docId = newId();
-  const relativePath = join('documents', `${docId}-${safeName(file.filename)}`).replaceAll('\\', '/');
+  const relativePath = buildFilingPath({
+    docId,
+    type: opts.type,
+    fiscalDate: opts.fiscalDate,
+    partyName: opts.partyName,
+    originalFilename: file.filename,
+  }).replaceAll('\\', '/');
   const source = insideDataDir(file.relativePath);
   const dest = insideDataDir(relativePath);
   await mkdir(join(dest, '..'), { recursive: true });
   await copyFile(source, dest);
   db.prepare(
     `INSERT INTO documents (id, filename, path, mime_type, movement_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-  ).run(docId, file.filename, relativePath, file.mime, movementId, nowIso());
-  return docId;
+  ).run(docId, file.filename, relativePath, file.mime, opts.movementId, nowIso());
+  return { documentId: docId, relativePath };
 }
 
 function otherPendingUseFile(db: AppDb, fileId: string, exceptProposalId: string): boolean {
@@ -878,14 +918,21 @@ export async function acceptProposal(
   messageId: string,
   proposalId: string,
   body: unknown,
-): Promise<{ movement: Record<string, unknown>; issues: { message: string; severity: string }[] }> {
+): Promise<{
+  movement: Record<string, unknown>;
+  movements: Record<string, unknown>[];
+  documentId?: string;
+  issues: { message: string; severity: string }[];
+}> {
   const parsed = assistantAcceptSchema.parse(body);
-  if ((parsed.expenseNature ?? 'current') === 'fixed_asset' && !(parsed.coefficientBps && parsed.coefficientBps > 0)) {
-    throw new AppError(
-      ErrorCodes.VALIDATION_ERROR,
-      'Para inmovilizado indica el coeficiente de amortización (%).',
-      400,
-    );
+  for (const line of parsed.lines) {
+    if ((line.expenseNature ?? 'current') === 'fixed_asset' && !(line.coefficientBps && line.coefficientBps > 0)) {
+      throw new AppError(
+        ErrorCodes.VALIDATION_ERROR,
+        `Para inmovilizado («${line.concept}») indica el coeficiente de amortización (%).`,
+        400,
+      );
+    }
   }
   const row = loadMessage(db, threadId, messageId);
   if (row.role !== 'assistant') {
@@ -900,72 +947,104 @@ export async function acceptProposal(
   const files = filesOf(row);
   const file = proposal.fileId ? files.find((item) => item.id === proposal.fileId) : files[0];
   const settingsQuarter = workingQuarter(db);
+  const documentGroupId = newId();
+  const createdMovements: Record<string, unknown>[] = [];
+  const allIssues: { message: string; severity: string }[] = [];
+  const createdIds: string[] = [];
 
   let documentId: string | undefined;
   let permanentRelative: string | undefined;
   if (file) {
-    const attached = await attachDocument(db, file, 'pending');
+    const attached = await attachDocument(db, file, {
+      movementId: 'pending',
+      type: parsed.type,
+      fiscalDate: parsed.fiscalDate,
+      partyName: blank(parsed.partyName),
+    });
     if (!attached) {
       throw new AppError(ErrorCodes.INTERNAL, 'No se pudo guardar el documento.', 500);
     }
-    documentId = attached;
-    const doc = db.prepare(`SELECT path FROM documents WHERE id = ?`).get(documentId) as { path: string } | undefined;
-    permanentRelative = doc?.path;
+    documentId = attached.documentId;
+    permanentRelative = attached.relativePath;
   }
 
-  const input = acceptToMovement(parsed, documentId);
-  let created: { movement: Record<string, unknown>; issues: { message: string; severity: string }[] };
-  try {
-    created = await createMovement(db, input, { workingQuarter: settingsQuarter });
-  } catch (err) {
+  const rollback = async () => {
+    for (const id of [...createdIds].reverse()) {
+      await deleteMovement(db, id);
+    }
     if (documentId) {
       db.prepare(`DELETE FROM documents WHERE id = ?`).run(documentId);
       if (permanentRelative) await rm(insideDataDir(permanentRelative), { force: true });
     }
+  };
+
+  try {
+    for (const line of parsed.lines) {
+      const input = acceptLineToMovement(parsed, line, documentId, documentGroupId);
+      const created = await createMovement(db, input, { workingQuarter: settingsQuarter });
+      const movementId = String(created.movement.id);
+      createdIds.push(movementId);
+      createdMovements.push(created.movement);
+      allIssues.push(...created.issues);
+
+      if ((line.expenseNature ?? 'current') === 'fixed_asset') {
+        await createAssetFromMovement(db, movementId, {
+          coefficientBps: line.coefficientBps ?? 0,
+          inServiceDate: blank(line.inServiceDate) ?? parsed.fiscalDate,
+        });
+      }
+    }
+  } catch (err) {
+    await rollback();
     throw err;
   }
 
-  const movementId = String(created.movement.id);
+  const firstId = createdIds[0]!;
   if (documentId) {
-    db.prepare(`UPDATE documents SET movement_id = ? WHERE id = ?`).run(movementId, documentId);
-    db.prepare(`UPDATE movements SET document_id = ? WHERE id = ?`).run(documentId, movementId);
-  }
-
-  if ((parsed.expenseNature ?? 'current') === 'fixed_asset') {
-    try {
-      await createAssetFromMovement(db, movementId, {
-        coefficientBps: parsed.coefficientBps ?? 0,
-        inServiceDate: blank(parsed.inServiceDate) ?? parsed.fiscalDate,
-      });
-    } catch (err) {
-      await deleteMovement(db, movementId);
-      if (documentId) {
-        db.prepare(`DELETE FROM documents WHERE id = ?`).run(documentId);
-        if (permanentRelative) await rm(insideDataDir(permanentRelative), { force: true });
-      }
-      throw err;
+    db.prepare(`UPDATE documents SET movement_id = ? WHERE id = ?`).run(firstId, documentId);
+    for (const id of createdIds) {
+      db.prepare(`UPDATE movements SET document_id = ? WHERE id = ?`).run(documentId, id);
     }
   }
 
+  const firstLine = parsed.lines[0]!;
   proposal.status = 'accepted';
-  proposal.movementId = movementId;
+  proposal.movementId = firstId;
+  proposal.movementIds = createdIds;
+  proposal.documentGroupId = documentGroupId;
   proposal.type = parsed.type;
   proposal.documentKind = parsed.documentKind;
   proposal.invoiceDate = parsed.invoiceDate;
   proposal.fiscalDate = parsed.fiscalDate;
-  proposal.concept = parsed.concept;
   proposal.partyName = blank(parsed.partyName);
   proposal.partyNif = blank(parsed.partyNif);
   proposal.invoiceNumber = blank(parsed.invoiceNumber);
-  proposal.taxBaseCents = parsed.taxBaseCents;
-  proposal.vatRateBps = parsed.vatRateBps;
-  proposal.irpfRateBps = parsed.irpfRateBps;
-  proposal.professionalUseBps = parsed.professionalUseBps;
-  proposal.taxDeductibleBps = parsed.taxDeductibleBps;
-  proposal.expenseNature = parsed.expenseNature ?? 'current';
-  proposal.categoryKey = blank(parsed.categoryKey);
-  proposal.notes = blank(parsed.notes);
-  proposal.vatTreatment = parsed.vatTreatment || undefined;
+  proposal.concept = firstLine.concept;
+  proposal.taxBaseCents = firstLine.taxBaseCents;
+  proposal.vatRateBps = firstLine.vatRateBps;
+  proposal.irpfRateBps = firstLine.irpfRateBps;
+  proposal.professionalUseBps = firstLine.professionalUseBps;
+  proposal.taxDeductibleBps = firstLine.taxDeductibleBps;
+  proposal.expenseNature = firstLine.expenseNature ?? 'current';
+  proposal.categoryKey = blank(firstLine.categoryKey);
+  proposal.notes = blank(firstLine.notes);
+  proposal.vatTreatment = firstLine.vatTreatment || undefined;
+  proposal.lines = parsed.lines.map((line, index) => ({
+    id: proposal.lines?.[index]?.id ?? newId(),
+    concept: line.concept,
+    categoryKey: blank(line.categoryKey),
+    taxBaseCents: line.taxBaseCents,
+    vatRateBps: line.vatRateBps,
+    irpfRateBps: line.irpfRateBps,
+    professionalUseBps: line.professionalUseBps,
+    taxDeductibleBps: line.taxDeductibleBps,
+    expenseNature: line.expenseNature ?? 'current',
+    vatTreatment: line.vatTreatment || undefined,
+    coefficientBps: line.coefficientBps,
+    inServiceDate: blank(line.inServiceDate),
+    notes: blank(line.notes),
+    movementId: createdIds[index],
+  }));
   saveProposals(db, messageId, proposals);
   db.prepare(`UPDATE assistant_threads SET updated_at = ? WHERE id = ?`).run(nowIso(), threadId);
 
@@ -973,7 +1052,12 @@ export async function acceptProposal(
     await retireInbox(db, file, permanentRelative);
   }
 
-  return created;
+  return {
+    movement: createdMovements[0]!,
+    movements: createdMovements,
+    documentId,
+    issues: allIssues,
+  };
 }
 
 export async function discardProposal(
@@ -1031,6 +1115,7 @@ export async function loadStoredFilePageJpeg(db: AppDb, fileId: string, page: nu
 export async function createSampleThread(db: AppDb): Promise<{ id: string }> {
   const { id } = createThread(db);
   const today = new Date().toISOString().slice(0, 10);
+  const lineId = newId();
   const proposal: AssistantProposal = {
     id: newId(),
     status: 'pending',
@@ -1047,6 +1132,7 @@ export async function createSampleThread(db: AppDb): Promise<{ id: string }> {
     irpfRateBps: 0,
     irpfWithheldCents: 0,
     totalCents: 1210,
+    documentTotalCents: 1210,
     professionalUseBps: 10_000,
     taxDeductibleBps: 10_000,
     deductionOrigin: 'model',
@@ -1054,6 +1140,22 @@ export async function createSampleThread(db: AppDb): Promise<{ id: string }> {
     evidence: 'Ejemplo para revisar la ficha sin el modelo.',
     missingFields: [],
     warnings: ['Propuesta de ejemplo, no sale de un documento.'],
+    lines: [
+      {
+        id: lineId,
+        concept: 'Folios y carpetas',
+        taxBaseCents: 1000,
+        vatRateBps: 2100,
+        vatCents: 210,
+        irpfRateBps: 0,
+        irpfWithheldCents: 0,
+        totalCents: 1210,
+        professionalUseBps: 10_000,
+        taxDeductibleBps: 10_000,
+        deductionOrigin: 'model',
+        expenseNature: 'current',
+      },
+    ],
   };
   const reviewed = reviewProposal(db, proposal, workingQuarter(db));
   const messageId = newId();
